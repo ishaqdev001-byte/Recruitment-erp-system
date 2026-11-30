@@ -296,6 +296,9 @@ export default function HumanResources({
 
   const [profileLoading, setProfileLoading] = useState(true)
 
+  const [savedPersonalDetailsComplete, setSavedPersonalDetailsComplete] =
+    useState(false)
+
   const [detailLoading, setDetailLoading] = useState(false)
 
   const [saving, setSaving] = useState(false)
@@ -393,6 +396,7 @@ export default function HumanResources({
 
     const load = async () => {
       setProfileLoading(true)
+      setSavedPersonalDetailsComplete(false)
 
       setError("")
 
@@ -452,8 +456,10 @@ export default function HumanResources({
 
         setProfile(normalized)
         setEmploymentSummary(result.employmentSummary ?? null)
+        const savedDetailsComplete = Boolean(result.personalDetailsComplete)
+        setSavedPersonalDetailsComplete(savedDetailsComplete)
         setEditingSection(
-          result.personalDetailsComplete && !forcePersonalDetailsUpdate
+          savedDetailsComplete && !forcePersonalDetailsUpdate
             ? null
             : "personal",
         )
@@ -785,7 +791,9 @@ export default function HumanResources({
       if (result.profile) setProfile(result.profile)
       setEditingSection(null)
       if (section === "personal") {
-        onPersonalDetailsComplete?.(Boolean(result.personalDetailsComplete))
+        const savedDetailsComplete = Boolean(result.personalDetailsComplete)
+        setSavedPersonalDetailsComplete(savedDetailsComplete)
+        onPersonalDetailsComplete?.(savedDetailsComplete)
       }
 
       setNotice("Your changes have been saved.")
@@ -2554,6 +2562,20 @@ export default function HumanResources({
                         }`}
                   </button>
                 )}
+                {savedPersonalDetailsComplete &&
+                  editingSection === null && (
+                    <button
+                      type="button"
+                      onClick={() => onPersonalDetailsComplete?.(true)}
+                      className="rounded border px-5 py-2.5 text-sm font-600"
+                      style={{
+                        borderColor: "var(--border)",
+                        color: "var(--primary)",
+                      }}
+                    >
+                      Return to workspace
+                    </button>
+                  )}
               </div>
             </form>
 

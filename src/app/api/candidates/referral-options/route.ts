@@ -34,8 +34,14 @@ export async function GET() {
       )
     }
 
+    const permissionCodes = [
+      "candidates.view",
+      "candidates.register",
+      "candidates.create",
+      "candidates.edit",
+    ] as const
     const permissionChecks = await Promise.all(
-      ["candidates.view", "candidates.register", "candidates.create", "candidates.edit"].map(
+      permissionCodes.map(
         (requested_permission) =>
           supabase.rpc("current_user_has_company_permission", {
             requested_company_id: membership.company_id,
@@ -55,6 +61,9 @@ export async function GET() {
         { status: 403, headers },
       )
     }
+    const canViewPartnerPhones = permissionChecks
+      .slice(1)
+      .some(({ data }) => data === true)
 
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -70,7 +79,7 @@ export async function GET() {
     })
     const { data: partners, error: partnerError } = await admin
       .from("suppliers")
-      .select("id, supplier_name")
+      .select("id, supplier_name, phone")
       .eq("company_id", membership.company_id)
       .eq("status", "active")
       .order("supplier_name")
@@ -86,6 +95,7 @@ export async function GET() {
       partners: (partners ?? []).map((partner) => ({
         id: partner.id,
         name: partner.supplier_name,
+        ...(canViewPartnerPhones ? { phone: partner.phone ?? "" } : {}),
       })),
     }, { headers })
   } catch (error) {

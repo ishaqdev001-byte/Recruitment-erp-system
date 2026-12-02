@@ -69,30 +69,38 @@ async function getInquiryAccess(
       ? "candidates.view"
       : "candidates.create"
 
-  const [
-    { data: allowed, error: permissionError },
+  const permissionsToCheck = [
+    ...new Set([
+      permission,
+      legacyPermission,
+      "candidate_inquiries.create",
+      "candidates.create",
+      "candidates.register",
+      "candidates.edit",
+    ]),
+  ]
+  const permissionResults = await Promise.all(
+    permissionsToCheck.map((requestedPermission) =>
+      supabase.rpc("current_user_has_company_permission", {
+        requested_company_id: membership.company_id,
+        requested_permission: requestedPermission,
+      }),
+    ),
+  )
 
-    { data: legacyAllowed, error: legacyPermissionError },
-  ] = await Promise.all([
-    supabase.rpc("current_user_has_company_permission", {
-      requested_company_id: membership.company_id,
-
-      requested_permission: permission,
-    }),
-
-    supabase.rpc("current_user_has_company_permission", {
-      requested_company_id: membership.company_id,
-
-      requested_permission: legacyPermission,
-    }),
-  ])
-
-  if (permissionError || legacyPermissionError) {
+  if (permissionResults.some(({ error }) => error)) {
     return {
       error: "Unable to verify candidate inquiry permissions.",
       status: 503 as const,
     }
   }
+
+  const hasPermission = (requestedPermission: string) => {
+    const index = permissionsToCheck.indexOf(requestedPermission)
+    return index >= 0 && permissionResults[index].data === true
+  }
+  const allowed = hasPermission(permission)
+  const legacyAllowed = hasPermission(legacyPermission)
 
   if (!allowed && !legacyAllowed) {
     return {
@@ -129,6 +137,12 @@ async function getInquiryAccess(
 
     inquiryScope:
       inquiryScope === "created" ? "created" as const : "company" as const,
+    canViewReferralContacts: [
+      "candidate_inquiries.create",
+      "candidates.create",
+      "candidates.register",
+      "candidates.edit",
+    ].some(hasPermission),
   }
 }
 
@@ -182,7 +196,7 @@ export async function GET() {
     const { data: rosterAgents, error: rosterAgentError } = await admin
       .from("company_recruitment_agents")
 
-      .select("id, name, linked_user_id")
+      .select("id, name, linked_user_id, phone")
       .eq("company_id", access.companyId)
       .eq("status", "active")
       .order("name")
@@ -225,6 +239,8 @@ export async function GET() {
           role_name: "Recruitment Agent",
 
           linked_user_id: agent.linked_user_id,
+
+          ...(access.canViewReferralContacts ? { phone: agent.phone ?? "" } : {}),
         })),
 
         handlers: users,

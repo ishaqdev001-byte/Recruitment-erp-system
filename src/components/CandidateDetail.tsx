@@ -153,7 +153,7 @@ type PassportStorageLocationOption = {
   branchName: string;
   name: string;
 };
-type PartnerOption = { id: string; name: string };
+type PartnerOption = { id: string; name: string; phone?: string | null };
 type CandidateStageEvent = {
   id: string;
   event_type: "stage" | "medical_appointment";
@@ -450,6 +450,25 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
   const sourceType = form.source.trim().toLocaleLowerCase();
   const isPartnerSource = sourceType === "partner";
   const isRecruitmentAgentSource = sourceType === "recruitment agent";
+  const selectedPartner = partnerOptions.find(
+    (partner) => partner.id === form.referralPartnerId,
+  );
+  const selectedAgent =
+    agentOptions.find(
+      (option) =>
+        option.userId === form.agentUserId ||
+        Boolean(form.agentUserId && option.linkedUserId === form.agentUserId),
+    ) ??
+    (!form.agentUserId
+      ? (() => {
+          const matchingAgents = agentOptions.filter(
+            (option) =>
+              option.displayName.trim().toLocaleLowerCase() ===
+              form.agent.trim().toLocaleLowerCase(),
+          );
+          return matchingAgents.length === 1 ? matchingAgents[0] : undefined;
+        })()
+      : undefined);
   const personalSectionComplete = Boolean(
       form.firstName.trim() &&
       form.lastName.trim() &&
@@ -870,6 +889,17 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
                       : "var(--border)",
                   }}
                 />
+                {form.referralPartnerId && (
+                  <div className="mt-3">
+                    <Field
+                      label="Partner saved contact"
+                      value={selectedPartner?.phone ?? ""}
+                      onChange={() => {}}
+                      readOnly
+                      placeholder={selectedPartner ? "No phone number saved" : "Loading partner contact"}
+                    />
+                  </div>
+                )}
                 <p className="mt-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
                   The referring partner will be recorded as the candidate's agent.
                 </p>
@@ -918,6 +948,17 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
                 inlineOptions
                 style={{ borderColor: showValidationErrors && !form.agent.trim() ? "#dc2626" : "var(--border)" }}
               />
+              {selectedAgent && (
+                <div className="mt-3">
+                  <Field
+                    label="Agent saved contact"
+                    value={selectedAgent.phone ?? ""}
+                    onChange={() => {}}
+                    readOnly
+                    placeholder={selectedAgent.phone ? "" : "No phone number saved"}
+                  />
+                </div>
+              )}
             </div>}
           </div>
         )}

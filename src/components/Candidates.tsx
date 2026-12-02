@@ -102,6 +102,8 @@ export interface Candidate {
 export interface CandidateAgentOption {
   userId: string
   displayName: string
+  phone?: string | null
+  linkedUserId?: string | null
 }
 
 const stageColor: Record<string, string> = {

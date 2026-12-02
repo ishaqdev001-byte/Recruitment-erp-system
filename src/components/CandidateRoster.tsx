@@ -184,6 +184,8 @@ type InquiryPerson = {
   role_name: string
 
   linked_user_id?: string | null
+
+  phone?: string | null
 }
 
 interface InquiryRecord {
@@ -3599,6 +3601,10 @@ export default function CandidateRoster({
             userId: person.user_id,
 
             displayName: person.display_name,
+
+            phone: person.phone,
+
+            linkedUserId: person.linked_user_id,
           }),
         )}
         canViewFinance={canViewFinance}
@@ -5066,38 +5072,66 @@ export default function CandidateRoster({
               </fieldset>
               {inquiryDraft.discoverySource === "agent" &&
                 !permissions.isAgent && (
-                  <label
-                    className="text-xs font-700 sm:col-span-2"
-                    style={{ color: "var(--muted-foreground)" }}
-                  >
-                    Registered agent
-                    <select
-                      required
-                      value={inquiryDraft.agentUserId}
-                      onChange={(event) =>
-                        setInquiryDraft((current) => ({
-                          ...current,
-
-                          agentUserId: event.target.value,
-                        }))
-                      }
-                      className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                      style={{
-                        background: "var(--secondary)",
-
-                        borderColor: "var(--border)",
-
-                        color: "var(--foreground)",
-                      }}
+                  <>
+                    <label
+                      className="text-xs font-700 sm:col-span-2"
+                      style={{ color: "var(--muted-foreground)" }}
                     >
-                      <option value="">Select a registered agent</option>
-                      {inquiryAgents.map((person) => (
-                        <option key={person.user_id} value={person.user_id}>
-                          {person.display_name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      Registered agent
+                      <select
+                        required
+                        value={inquiryDraft.agentUserId}
+                        onChange={(event) =>
+                          setInquiryDraft((current) => ({
+                            ...current,
+
+                            agentUserId: event.target.value,
+                          }))
+                        }
+                        className="mt-1 w-full border px-3 py-2 text-sm font-normal"
+                        style={{
+                          background: "var(--secondary)",
+
+                          borderColor: "var(--border)",
+
+                          color: "var(--foreground)",
+                        }}
+                      >
+                        <option value="">Select a registered agent</option>
+                        {inquiryAgents.map((person) => (
+                          <option key={person.user_id} value={person.user_id}>
+                            {person.display_name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {inquiryDraft.agentUserId && (() => {
+                      const selectedAgent = inquiryAgents.find(
+                        (person) => person.user_id === inquiryDraft.agentUserId,
+                      )
+                      return (
+                        <label
+                          className="text-xs font-700 sm:col-span-2"
+                          style={{ color: "var(--muted-foreground)" }}
+                        >
+                          Agent saved contact
+                          <input
+                            readOnly
+                            value={selectedAgent?.phone ?? ""}
+                            placeholder={selectedAgent?.phone ? "" : "No phone number saved"}
+                            className="mt-1 w-full border px-3 py-2 text-sm font-normal"
+                            style={{
+                              background: "var(--secondary)",
+                              borderColor: "var(--border)",
+                              color: "var(--foreground)",
+                              cursor: "not-allowed",
+                              opacity: 0.8,
+                            }}
+                          />
+                        </label>
+                      )
+                    })()}
+                  </>
                 )}
               <fieldset className="sm:col-span-2">
                 <legend

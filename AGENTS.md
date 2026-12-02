@@ -111,6 +111,8 @@ For company-prefixed inquiry and candidate file numbers, apply `supabase/migrati
 
 For default company candidate sources and source-specific partner referrals, apply `supabase/migrations/20261117084300_candidate_source_defaults_and_referral_partners.sql` after the candidate source options table exists. Settings > Candidate Sources includes TikTok, Referred by Candidate, Recruitment Agent, and Partner by default, plus the legacy inquiry sources used when converting older inquiries. Partner referrals require selecting an active partner from the company Partners list; Recruitment Agent referrals require selecting an active company Recruitment Agent, who is also assigned to the candidate.
 
+Candidate and inquiry phone numbers are reusable; company-scoped passport numbers remain unique. Selecting a Recruitment Agent or Partner shows their saved phone in a separate read-only contact field and does not replace the candidate's phone number.
+
 For live, permission-checked passport-number availability validation during registration, apply `supabase/migrations/20261101220355_candidate_passport_validation.sql` after the candidate source and passport uniqueness migration. The lookup reveals only whether a passport is registered and the registering staff member's display name, and only to active users permitted to register candidates.
 
 For Recruitment Agent candidate isolation, apply `supabase/migrations/20261102091421_enforce_recruitment_agent_candidate_scope.sql` after `supabase/migrations/20261030064119_recruitment_agent_access_controls.sql`. It enforces assigned-candidate visibility in database policies even if role settings are changed; the dashboard metrics follow that same candidate scope.

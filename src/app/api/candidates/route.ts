@@ -1488,10 +1488,16 @@ export async function POST(request: Request) {
     } catch (error) {
       console.error("Candidate InterServer folder could not be created", error)
 
+      const authenticationRejected =
+        error instanceof Error &&
+        /InterServer FTP authentication failed/i.test(error.message)
+
       return NextResponse.json(
         {
           error:
-            "Unable to create the candidate folder in InterServer. Check the FTP connection and remote base path.",
+            authenticationRejected
+              ? "InterServer rejected the FTP login. Verify the FTP username and password configured on the app server."
+              : "Unable to create the candidate folder in InterServer. Check the FTP host, port, remote base path, and server network access.",
         },
         { status: 503, headers },
       )

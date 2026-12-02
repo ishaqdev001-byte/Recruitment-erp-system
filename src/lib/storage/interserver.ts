@@ -35,7 +35,11 @@ async function deleteFallbackStorageFile(storagePath: string) {
 }
 
 function isStorageConnectionError(message: string) {
-  return /InterServer (?:SFTP|FTP) authentication failed|getConnection|All configured authentication methods failed|authentication|ECONNREFUSED|ECONNRESET|timed out/i.test(message);
+  return /getConnection|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timed out/i.test(message);
+}
+
+function isStorageAuthenticationError(message: string) {
+  return /InterServer FTP authentication failed|All configured authentication methods failed|authentication|login|530/i.test(message);
 }
 
 function isRemotePathNotFoundError(message: string) {
@@ -112,8 +116,11 @@ async function withFtp<T>(operation: (client: FtpClient) => Promise<T>): Promise
     return await operation(client);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown FTP error";
-    if (isStorageConnectionError(message)) {
+    if (isStorageAuthenticationError(message)) {
       throw new Error("InterServer FTP authentication failed. Check INTERSERVER_STORAGE_HOST, INTERSERVER_STORAGE_PORT, INTERSERVER_STORAGE_USERNAME, INTERSERVER_STORAGE_PASSWORD, and INTERSERVER_STORAGE_BASE_PATH.");
+    }
+    if (isStorageConnectionError(message)) {
+      throw new Error("InterServer FTP connection failed. Check the storage host, port, and server network access.");
     }
     throw error;
   } finally {
@@ -191,6 +198,7 @@ async function getExistingStorageFileSize(storagePath: string, remotePath: strin
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) throw error;
     if (isStorageConnectionError(message)) {
       return getLocalFileSize(storagePath);
     }
@@ -356,6 +364,10 @@ export async function uploadInterServerFile(storagePath: string, content: Buffer
     return;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) {
+      await rollbackStorageDelta(reservation.companyId, reservation.byteDelta);
+      throw error;
+    }
     if (isStorageConnectionError(message)) {
       try {
         await writeFallbackStorageFile(storagePath, content);
@@ -377,6 +389,7 @@ export async function downloadInterServerFile(storagePath: string) {
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) throw error;
     if (isStorageConnectionError(message)) {
       return readFallbackStorageFile(storagePath);
     }
@@ -401,6 +414,7 @@ export async function deleteInterServerFile(storagePath: string) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) throw error;
     if (isStorageConnectionError(message)) {
       await deleteFallbackStorageFile(storagePath);
       await reserveCompanyStorageDelta(companyId, -previousFileSize);
@@ -422,6 +436,10 @@ export async function uploadCompanyDriveFile(storagePath: string, content: Buffe
     return;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) {
+      await rollbackStorageDelta(reservation.companyId, reservation.byteDelta);
+      throw error;
+    }
     if (isStorageConnectionError(message)) {
       try {
         await writeFallbackStorageFile(storagePath, content);
@@ -443,6 +461,7 @@ export async function downloadCompanyDriveFile(storagePath: string) {
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) throw error;
     if (isStorageConnectionError(message)) {
       return readFallbackStorageFile(storagePath);
     }
@@ -467,6 +486,7 @@ export async function deleteCompanyDriveFile(storagePath: string) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
+    if (isStorageAuthenticationError(message)) throw error;
     if (isStorageConnectionError(message)) {
       await deleteFallbackStorageFile(storagePath);
       await reserveCompanyStorageDelta(companyId, -previousFileSize);

@@ -12,6 +12,7 @@ export type ProjectAccess = {
   supabase: ProjectSupabase
   companyId: string
   userId: string
+  roleId: string
   branchId: string | null
 } | { error: string; status: 401 | 403 }
 
@@ -223,7 +224,7 @@ export async function getProjectAccess(): Promise<ProjectAccess> {
 
     .from("company_memberships")
 
-    .select("company_id, branch_id")
+    .select("company_id, branch_id, role_id")
 
     .eq("user_id", user.id)
 
@@ -245,6 +246,8 @@ export async function getProjectAccess(): Promise<ProjectAccess> {
 
     userId: user.id,
 
+    roleId: membership.role_id,
+
     branchId: membership.branch_id,
   }
 }
@@ -265,6 +268,35 @@ export async function hasProjectPermission(
   )
 
   if (error) throw error
+
+  return Boolean(data)
+}
+
+export async function hasExplicitProjectPermission(
+  access: ProjectAccess,
+  permission: ProjectPermission,
+) {
+  if ("error" in access) return false
+
+  const admin = createAdminClient()
+
+  if (!admin)
+    throw new Error(
+      "Project permission checks require the server service-role configuration.",
+    )
+
+  const { data, error } = await admin
+    .from("role_permissions")
+    .select("permission_code")
+    .eq("company_id", access.companyId)
+    .eq("role_id", access.roleId)
+    .eq("permission_code", permission)
+    .maybeSingle()
+
+  if (error) {
+    console.error("Explicit project permission check failed", error)
+    throw error
+  }
 
   return Boolean(data)
 }

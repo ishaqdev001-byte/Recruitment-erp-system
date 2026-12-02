@@ -3,6 +3,7 @@ import { NextResponse } from "next/server"
 import {
   getProjectAccess,
   getProjectAssignmentContext,
+  hasExplicitProjectPermission,
   hasProjectPermission,
   listProjectAccounts,
   listProjectCounterparties,
@@ -14,11 +15,7 @@ import {
 
 export const runtime = "nodejs"
 
-// Cache projects list for 5 minutes to improve performance
-// stale-while-revalidate allows showing cached data while fetching fresh data
-const responseHeaders = {
-  "Cache-Control": "private, max-age=300, stale-while-revalidate=600",
-}
+const responseHeaders = { "Cache-Control": "private, no-store" }
 
 export async function GET(request: Request) {
   try {
@@ -122,7 +119,6 @@ export async function GET(request: Request) {
 
       canAssign,
 
-      canViewFull,
     ] = await Promise.all([
       hasProjectPermission(access, "projects.create"),
 
@@ -133,9 +129,12 @@ export async function GET(request: Request) {
       hasProjectPermission(access, "projects.status"),
 
       hasProjectPermission(access, "projects.assign"),
-
-      hasProjectPermission(access, "projects.view_full"),
     ])
+
+    const canViewFull = await hasExplicitProjectPermission(
+      access,
+      "projects.view_full",
+    )
 
     const canReadFullProjectData = canViewFull
 

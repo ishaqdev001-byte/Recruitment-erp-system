@@ -147,6 +147,12 @@ function formatAttributionDate(value?: string) {
 
 type CandidateSourceOption = { id: string; source: string };
 type BranchOption = { id: string; name: string };
+type PassportStorageLocationOption = {
+  id: string;
+  branchId: string;
+  branchName: string;
+  name: string;
+};
 type PartnerOption = { id: string; name: string };
 type CandidateStageEvent = {
   id: string;
@@ -192,7 +198,7 @@ function calculateAge(dateOfBirth: string): number | null {
   return age;
 }
 
-export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent = false, onSave, onBack, agentOptions = [], canViewFinance = false, canViewActivityLogs = false, canViewActivityByRole = false, canManagePassportStatus = false }: Props) {
+export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent = false, onSave, onBack, agentOptions = [], canViewFinance = false, canViewActivityLogs = false, canViewActivityByRole = false }: Props) {
   // Agents registering candidates see the required personal, passport, kin, and job information.
   // Staff completing registration see all tabs based on permissions
   const agentRegisteringTabs = ["Personal", "Passport Info", "Residence", "Parents & Kin", "Job Info"] as const;
@@ -220,6 +226,8 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
   const [passportCheck, setPassportCheck] = useState<PassportCheck>({ passportNumber: "", status: "idle" });
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [branchError, setBranchError] = useState("");
+  const [passportStorageLocations, setPassportStorageLocations] = useState<PassportStorageLocationOption[]>([]);
+  const [passportStorageLocationError, setPassportStorageLocationError] = useState("");
   const [residenceStates, setResidenceStates] = useState<string[]>([]);
   const [residenceCities, setResidenceCities] = useState<string[]>([]);
   const [locationError, setLocationError] = useState("");
@@ -276,6 +284,20 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
       })
       .catch((error: unknown) => {
         if (!cancelled) setBranchError(error instanceof Error ? error.message : "Unable to load company branches.");
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/passport-custody/locations", { cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json() as { locations?: PassportStorageLocationOption[]; error?: string };
+        if (!response.ok) throw new Error(payload.error ?? "Unable to load active passport storage locations.");
+        if (!cancelled) setPassportStorageLocations(payload.locations ?? []);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setPassportStorageLocationError(error instanceof Error ? error.message : "Unable to load active passport storage locations.");
       });
     return () => { cancelled = true; };
   }, []);
@@ -415,6 +437,16 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
     setForm((current) => ({ ...current, dob: dateOfBirth, age: age ?? 0 }));
   };
 
+  const lockedStatuses = [
+    candidate.stage,
+    candidate.passportStatus,
+    candidate.visaStatus,
+    candidate.travelStatus,
+  ].map((value) => value.trim().toLocaleLowerCase());
+  const candidateIsOperationallyLocked = lockedStatuses.some((value) =>
+    ["cancelled", "canceled", "withdrawn", "transferred"].includes(value),
+  );
+
   const sourceType = form.source.trim().toLocaleLowerCase();
   const isPartnerSource = sourceType === "partner";
   const isRecruitmentAgentSource = sourceType === "recruitment agent";
@@ -443,10 +475,9 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
     );
   const jobSectionComplete = form.jobOfInterest.length > 0;
     const passportSectionComplete = Boolean(form.passportNumber.trim() &&
-      (["Available", "With Agent"].includes(form.passportStatus) &&
-        (form.passportStatus !== "Available" ||
-          (form.passportBranch.trim() && form.passportStorageLocation.trim())) &&
-          (form.passportStatus !== "With Agent" || form.agent.trim() || Boolean(form.agentUserId) || isAgent)) &&
+        ["Available", "With Agent", "Not Available"].includes(form.passportStatus) &&
+        (form.passportStatus !== "Available" || Boolean(form.passportStorageLocationId)) &&
+        (form.passportStatus !== "With Agent" || form.agent.trim() || Boolean(form.agentUserId) || isAgent) &&
         (!isNew ||
           (passportCheck.passportNumber === normalizedPassportNumber &&
             (passportCheck.status === "valid" ||
@@ -571,6 +602,25 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
       setSaving(false);
     }
   };
+
+  if (!isNew && candidateIsOperationallyLocked) {
+    return (
+      <div className="flex h-full flex-col">
+        <div className="flex items-center justify-between gap-3 border-b px-4 py-4 sm:px-6" style={{ borderColor: "var(--border)" }}>
+          <div>
+            <h1 className="text-lg font-700" style={{ color: "var(--foreground)" }}>Candidate workflow locked</h1>
+            <p className="mt-1 text-sm" style={{ color: "var(--muted-foreground)" }}>{candidate.firstName} {candidate.lastName}</p>
+          </div>
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-2 rounded border px-4 py-2 text-sm font-600" style={{ borderColor: "var(--border)", color: "var(--foreground)" }}>
+            <ArrowLeft size={15} aria-hidden="true" /> Back to List
+          </button>
+        </div>
+        <div className="m-4 border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 sm:m-6" role="status">
+          This candidate is cancelled, withdrawn, transferred, or otherwise locked. Candidate changes and workflow actions are disabled. Documents and attachments can still be uploaded from the Documents module.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -908,10 +958,43 @@ export default function CandidateDetail({ candidate, isNew, inquiryId, isAgent =
             </div>
             <Field label="Issue Date" value={form.passportIssue} onChange={(v) => set("passportIssue", v)} type="date" />
             <Field label="Expiry Date" value={form.passportExpiry} onChange={(v) => set("passportExpiry", v)} type="date" />
-            <SelectField label="Passport Status" value={form.passportStatus} onChange={(v) => set("passportStatus", v)} options={["Available", "With Agent", ...(!["Available", "With Agent"].includes(form.passportStatus) && form.passportStatus ? [form.passportStatus] : [])]} required disabled={!isNew && !canManagePassportStatus} invalid={showValidationErrors && !form.passportStatus.trim()} />
+            <SelectField label="Passport Status" value={form.passportStatus} onChange={(v) => setForm((current) => ({
+              ...current,
+              passportStatus: v,
+              ...(v === "Available" ? {} : {
+                passportBranch: "",
+                passportStorageLocation: "",
+                passportStorageLocationId: "",
+              }),
+            }))} options={["Available", "With Agent", "Not Available", ...(!["Available", "With Agent", "Not Available"].includes(form.passportStatus) && form.passportStatus ? [form.passportStatus] : [])]} required disabled={!isNew} invalid={showValidationErrors && !form.passportStatus.trim()} />
             {form.passportStatus === "Available" && <>
-              <SelectField label="Storage Branch" value={form.passportBranch} onChange={(v) => set("passportBranch", v)} options={branches.map((branch) => branch.name)} required invalid={showValidationErrors && !form.passportBranch.trim()} />
-              <Field label="Storage Location" value={form.passportStorageLocation} onChange={(v) => set("passportStorageLocation", v)} placeholder="e.g. Locker A-3" required invalid={showValidationErrors && !form.passportStorageLocation.trim()} />
+              <div className="col-span-full">
+                <label className="mb-1 block text-xs font-600" style={{ color: "var(--muted-foreground)" }}>
+                  Branch locker / storage location<span style={{ color: "#ef4444" }}> *</span>
+                </label>
+                <select
+                  required
+                  value={form.passportStorageLocationId}
+                  disabled={!isNew || passportStorageLocations.length === 0}
+                  onChange={(event) => {
+                    const location = passportStorageLocations.find((item) => item.id === event.target.value);
+                    setForm((current) => ({
+                      ...current,
+                      passportStorageLocationId: location?.id ?? "",
+                      passportBranch: location?.branchName ?? "",
+                      passportStorageLocation: location?.name ?? "",
+                    }));
+                  }}
+                  aria-invalid={showValidationErrors && !form.passportStorageLocationId || undefined}
+                  className="w-full rounded border px-3 py-2 text-sm outline-none"
+                  style={{ background: "var(--secondary)", borderColor: showValidationErrors && !form.passportStorageLocationId ? "#dc2626" : "var(--border)", color: "var(--foreground)" }}
+                >
+                  <option value="">Select an active company locker</option>
+                  {passportStorageLocations.map((location) => <option key={location.id} value={location.id}>{location.branchName} · {location.name}</option>)}
+                </select>
+                {passportStorageLocationError && <p role="alert" className="mt-1 text-xs text-red-500">{passportStorageLocationError}</p>}
+                {!passportStorageLocationError && passportStorageLocations.length === 0 && <p role="status" className="mt-1 text-xs" style={{ color: "var(--muted-foreground)" }}>No active lockers are configured. Ask a settings manager to add one.</p>}
+              </div>
             </>}
           </div>
         )}

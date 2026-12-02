@@ -100,6 +100,7 @@ import {
 import dynamic from "next/dynamic"
 
 import { Eye, EyeOff } from "lucide-react"
+import PassportCustodySettings from "./components/settings/PassportCustodySettings"
 
 import type { User } from "@supabase/supabase-js"
 
@@ -4475,7 +4476,6 @@ export default function App() {
         return (
           <PassportCustody
             companyName={session?.companyName ?? ""}
-            onRegisterCandidate={() => handleNavigate("candidates")}
           />
         )
 
@@ -7524,6 +7524,15 @@ function SettingsPage({
   const canManageAssistantStaff =
     isChairman || permissions.includes("projects.assign")
 
+  const canManagePassportStorage =
+    isChairman || permissions.includes("passport.storage.manage")
+
+  const canManagePassportWithdrawalWorkflow =
+    isChairman || permissions.includes("passport.withdrawal.manage")
+
+  const canManagePassportCustodySettings =
+    canManagePassportStorage || canManagePassportWithdrawalWorkflow
+
   const canViewGeneralSettings =
     isChairman ||
     permissions.some((permission) =>
@@ -7537,9 +7546,11 @@ function SettingsPage({
     )
 
   const [settingsTab, setSettingsTab] =
-    useState<"general" | "candidate-sources" | "departments" | "currencies" | "service-providers" | "expense-categories" | "expense-items" | "positions" | "workflows" | "case-handlers" | "assistant-staff" | "attendance">(
+    useState<"general" | "candidate-sources" | "departments" | "currencies" | "service-providers" | "expense-categories" | "expense-items" | "positions" | "workflows" | "case-handlers" | "assistant-staff" | "passport-custody" | "attendance">(
       canViewGeneralSettings
         ? "general"
+        : canManagePassportCustodySettings
+          ? "passport-custody"
         : canManageCaseHandlers
           ? "case-handlers"
           : "assistant-staff",
@@ -7582,6 +7593,9 @@ function SettingsPage({
       : []),
     ...(canManageAssistantStaff
       ? [{ id: "assistant-staff" as const, label: "Assistant Staff" }]
+      : []),
+    ...(canManagePassportCustodySettings
+      ? [{ id: "passport-custody" as const, label: "Passport Custody" }]
       : []),
     ...(isChairman ? [{ id: "attendance" as const, label: "Attendance" }] : []),
   ]
@@ -7891,6 +7905,12 @@ function SettingsPage({
         )}
         {settingsTab === "assistant-staff" && canManageAssistantStaff && (
           <AssistantStaffSettings />
+        )}
+        {settingsTab === "passport-custody" && canManagePassportCustodySettings && (
+          <PassportCustodySettings
+            canManageStorage={canManagePassportStorage}
+            canManageWorkflow={canManagePassportWithdrawalWorkflow}
+          />
         )}
         {settingsTab === "attendance" && isChairman && company?.id && (
           <AttendanceSettings

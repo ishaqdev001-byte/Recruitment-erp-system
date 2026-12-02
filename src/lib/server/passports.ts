@@ -7,6 +7,7 @@ export type PassportAccess =
       supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>;
       companyId: string;
       userId: string;
+      roleId: string;
       canManageStatus: boolean;
     }
   | { error: string; status: 401 | 403 | 503 };
@@ -38,10 +39,16 @@ export async function getPassportAccess() {
   const roleName = roleResult.data?.name?.trim().toLocaleLowerCase() ?? "";
   const canManageStatus = companyResult.data?.primary_admin_user_id === user.id
     || ["chairman", "company owner / primary administrator", "general manager", "supervisor"].includes(roleName);
-  return { supabase, companyId: membership.company_id, userId: user.id, canManageStatus };
+  return {
+    supabase,
+    companyId: membership.company_id,
+    userId: user.id,
+    roleId: membership.role_id,
+    canManageStatus,
+  };
 }
 
-export async function hasPassportPermission(access: PassportAccess, permission: "passport.view" | "passport.edit") {
+export async function hasPassportPermission(access: PassportAccess, permission: string) {
   if ("error" in access) return false;
   const { data, error } = await access.supabase.rpc("current_user_has_company_permission", {
     requested_company_id: access.companyId,

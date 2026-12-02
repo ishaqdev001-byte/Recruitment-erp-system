@@ -72,6 +72,8 @@ export const PERMISSION_TO_VIEWS: Record<string, Set<View>> = {
   // Passport permissions
   "passport.view": new Set(["passport"]),
   "passport.edit": new Set(["passport"]),
+  "passport.storage.manage": new Set(["settings"]),
+  "passport.withdrawal.manage": new Set(["settings"]),
 
   // Finance permissions
   "finance.view": new Set([
@@ -177,6 +179,8 @@ export const PERMISSION_TO_VIEWS: Record<string, Set<View>> = {
   "attendance.view": new Set(["attendance"]),
   "attendance.clock": new Set(["attendance"]),
   "attendance.manage": new Set(["attendance"]),
+  "attendance.clock_for_others": new Set(["attendance"]),
+  "attendance.edit": new Set(["attendance"]),
   "attendance.view_reports": new Set(["attendance"]),
 
   // Leave

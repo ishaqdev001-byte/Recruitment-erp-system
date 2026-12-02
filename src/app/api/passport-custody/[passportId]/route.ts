@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isUuid } from "@/lib/server/documents";
 import { getPassportAccess, hasPassportPermission } from "@/lib/server/passports";
 
 export const runtime = "nodejs";
@@ -20,31 +21,23 @@ export async function PATCH(request: Request, context: { params: Promise<{ passp
     const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const status = typeof body?.status === "string" ? body.status : "";
     if (!body || !statuses.has(status)) return NextResponse.json({ error: "Choose a valid passport status." }, { status: 400, headers: responseHeaders });
+    if (status === "withdrawn") {
+      return NextResponse.json({ error: "Passport withdrawal must follow the configured request, approval, and initiation workflow." }, { status: 409, headers: responseHeaders });
+    }
 
     const update: Record<string, string | null> = {
       passport_status: status,
-      status_updated_by: access.userId,
       withdrawn_at: null,
       withdrawal_requested_by: "",
       transferred_at: null,
       transfer_destination: "",
     };
     if (status === "available") {
-      const branch = typeof body.storageBranch === "string" ? body.storageBranch.trim() : "";
-      const location = typeof body.storageLocation === "string" ? body.storageLocation.trim() : "";
-      if (!branch || branch.length > 200 || !location || location.length > 200) {
-        return NextResponse.json({ error: "Provide the storage branch and locker location for an available passport." }, { status: 400, headers: responseHeaders });
+      const locationId = typeof body.storageLocationId === "string" ? body.storageLocationId : "";
+      if (!isUuid(locationId)) {
+        return NextResponse.json({ error: "Choose an active company storage location for an available passport." }, { status: 400, headers: responseHeaders });
       }
-      update.storage_branch = branch;
-      update.storage_location = location;
-    }
-    if (status === "withdrawn") {
-      const requestedBy = typeof body.withdrawalRequestedBy === "string" ? body.withdrawalRequestedBy.trim() : "";
-      if (!validDate(body.withdrawnAt) || !requestedBy || requestedBy.length > 200) {
-        return NextResponse.json({ error: "Provide the withdrawal date and the person who requested it." }, { status: 400, headers: responseHeaders });
-      }
-      update.withdrawn_at = body.withdrawnAt;
-      update.withdrawal_requested_by = requestedBy;
+      update.storage_location_id = locationId;
     }
     if (status === "transferred") {
       const destination = typeof body.transferDestination === "string" ? body.transferDestination.trim() : "";

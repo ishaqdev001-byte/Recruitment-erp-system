@@ -2,7 +2,16 @@ import "server-only"
 
 import { createSupabaseServerClient } from "@/lib/supabase/server"
 
-export type WorkforcePermission = "attendance.view" | "attendance.clock" | "attendance.manage" | "attendance.view_reports" | "leave.view" | "leave.create" | "leave.manage"
+export type WorkforcePermission =
+  | "attendance.view"
+  | "attendance.clock"
+  | "attendance.manage"
+  | "attendance.clock_for_others"
+  | "attendance.edit"
+  | "attendance.view_reports"
+  | "leave.view"
+  | "leave.create"
+  | "leave.manage"
 
 export type WorkforceSupabase = Awaited<
   ReturnType<typeof createSupabaseServerClient>

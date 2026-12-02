@@ -45,6 +45,7 @@ const candidateDetailFields = new Set([
   "passportStatus",
   "passportBranch",
   "passportStorageLocation",
+  "passportStorageLocationId",
   "height",
   "weight",
   "shirtSize",
@@ -173,18 +174,17 @@ function passportSetupError(
 
   if (
     details.passportStatus !== "Available" &&
-    details.passportStatus !== "With Agent"
+    details.passportStatus !== "With Agent" &&
+    details.passportStatus !== "Not Available"
   )
-    return "Choose whether the passport is available or with the assigned agent."
+    return "Choose whether the passport is available, with an agent, or not available."
 
   if (
     details.passportStatus === "Available" &&
-    (typeof details.passportBranch !== "string" ||
-      !details.passportBranch.trim() ||
-      typeof details.passportStorageLocation !== "string" ||
-      !details.passportStorageLocation.trim())
+    (typeof details.passportStorageLocationId !== "string" ||
+      !isUuid(details.passportStorageLocationId))
   )
-    return "Select a storage branch and location for an available passport."
+    return "Select an active company storage location for an available passport."
 
   if (details.passportStatus === "With Agent" && !agentName.trim())
     return "Assign an agent when the passport is with an agent."
@@ -1450,17 +1450,55 @@ export async function POST(request: Request) {
         headers,
       })
 
-    if (
-      details.passportStatus === "Available" &&
-      details.passportBranch !== selectedBranch.name
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Passport storage branch must be selected from this company's active branches.",
-        },
-        { status: 400, headers },
-      )
+    if (details.passportStatus === "Available") {
+      const locationId = details.passportStorageLocationId as string
+      const { data: storageLocation, error: storageLocationError } = await admin
+        .from("company_passport_storage_locations")
+        .select("id, name, branch_id")
+        .eq("id", locationId)
+        .eq("company_id", membership.company_id)
+        .eq("is_active", true)
+        .maybeSingle()
+
+      if (storageLocationError) {
+        console.error("Candidate passport storage validation failed", storageLocationError)
+        return NextResponse.json({ error: "Unable to verify the selected passport locker." }, {
+          status: 503,
+          headers,
+        })
+      }
+
+      if (!storageLocation) {
+        return NextResponse.json({ error: "Select an active company passport locker." }, {
+          status: 400,
+          headers,
+        })
+      }
+
+      const { data: storageBranch, error: storageBranchError } = await admin
+        .from("company_branches")
+        .select("id, name")
+        .eq("id", storageLocation.branch_id)
+        .eq("company_id", membership.company_id)
+        .eq("status", "active")
+        .maybeSingle()
+
+      if (storageBranchError || !storageBranch) {
+        if (storageBranchError)
+          console.error("Candidate passport storage branch validation failed", storageBranchError)
+        return NextResponse.json({ error: "Select an active passport locker in an active company branch." }, {
+          status: 400,
+          headers,
+        })
+      }
+
+      details.passportStorageLocationId = storageLocation.id
+      details.passportBranch = storageBranch.name
+      details.passportStorageLocation = storageLocation.name
+    } else {
+      details.passportStorageLocationId = ""
+      details.passportBranch = ""
+      details.passportStorageLocation = ""
     }
 
     const dateOfBirth =

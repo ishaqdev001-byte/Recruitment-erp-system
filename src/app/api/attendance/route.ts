@@ -57,6 +57,15 @@ function threeMonthsAgo(value: string) {
   return date.toISOString().slice(0, 10)
 }
 
+function isUuid(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  )
+}
+
 function dateRange(mode: AttendanceView, selectedDate: string) {
   if (mode === "weekly") {
     const weekday = new Date(`${selectedDate}T00:00:00.000Z`).getUTCDay()
@@ -116,6 +125,10 @@ export async function GET(request: Request) {
 
       canManageTeamPermission,
 
+      canClockForOthersPermission,
+
+      canEditAttendance,
+
       canViewReportsPermission,
 
       companyResult,
@@ -125,6 +138,10 @@ export async function GET(request: Request) {
       hasWorkforcePermission(access, "attendance.clock"),
 
       hasWorkforcePermission(access, "attendance.manage"),
+
+      hasWorkforcePermission(access, "attendance.clock_for_others"),
+
+      hasWorkforcePermission(access, "attendance.edit"),
 
       hasWorkforcePermission(access, "attendance.view_reports"),
 
@@ -162,10 +179,18 @@ export async function GET(request: Request) {
 
     const canManageTeam = canManageTeamPermission && !isChairman
 
+    const canClockForOthers =
+      !isChairman &&
+      (canClockForOthersPermission || canManageTeamPermission)
+
     const canViewReports = canViewReportsPermission && isChairman
 
     const canViewTeam =
-      canViewTeamPermission || canManageTeamPermission || canViewReports
+      canViewTeamPermission ||
+      canManageTeamPermission ||
+      canClockForOthersPermission ||
+      canEditAttendance ||
+      canViewReports
 
     const canClock = !isChairman && canClockPermission
 
@@ -277,19 +302,11 @@ export async function GET(request: Request) {
 
     const ids = (employeeIds.data ?? []).map((membership) => membership.user_id)
 
-    const [profilesResult, attendanceResult] = await Promise.all([
-      ids.length
-        ? access.supabase
-            .from("profiles")
-            .select("id, display_name")
-            .in("id", ids)
-        : Promise.resolve({ data: [], error: null }),
-
-      access.supabase
+    const attendanceResult = await access.supabase
         .from("attendance_records")
 
         .select(
-          "id, employee_id, work_date, check_in_at, check_out_at, check_in_comment, check_out_comment, status, leave_request_id",
+          "id, employee_id, work_date, check_in_at, check_out_at, check_in_comment, check_out_comment, status, leave_request_id, created_by, updated_by",
         )
 
         .eq("company_id", access.companyId)
@@ -300,13 +317,12 @@ export async function GET(request: Request) {
 
         .order("work_date")
 
-        .order("check_in_at"),
-    ])
+        .order("check_in_at")
 
-    if (profilesResult.error || attendanceResult.error) {
+    if (attendanceResult.error) {
       console.error(
         "Attendance workspace query failed",
-        profilesResult.error ?? attendanceResult.error,
+        attendanceResult.error,
       )
 
       return NextResponse.json(
@@ -314,6 +330,27 @@ export async function GET(request: Request) {
           error:
             "Unable to load attendance records. Apply migrations 016 and 017 if setup is incomplete.",
         },
+        { status: 500, headers: responseHeaders },
+      )
+    }
+
+    const profileIds = new Set(ids)
+    for (const record of attendanceResult.data ?? []) {
+      if (record.created_by) profileIds.add(record.created_by)
+      if (record.updated_by) profileIds.add(record.updated_by)
+    }
+
+    const profilesResult = profileIds.size
+      ? await access.supabase
+          .from("profiles")
+          .select("id, display_name")
+          .in("id", [...profileIds])
+      : { data: [], error: null }
+
+    if (profilesResult.error) {
+      console.error("Attendance profile lookup failed", profilesResult.error)
+      return NextResponse.json(
+        { error: "Unable to load attendance names." },
         { status: 500, headers: responseHeaders },
       )
     }
@@ -356,6 +393,14 @@ export async function GET(request: Request) {
             names.get(record.employee_id) ||
             (record.employee_id === access.userId ? "You" : "Employee"),
 
+          created_by_name: record.created_by
+            ? names.get(record.created_by) || "Team member"
+            : "—",
+
+          updated_by_name: record.updated_by
+            ? names.get(record.updated_by) || "Team member"
+            : "—",
+
           worked_minutes:
             record.status !== "present" || !record.check_in_at
               ? 0
@@ -384,6 +429,10 @@ export async function GET(request: Request) {
           canClock,
 
           canManageTeam,
+
+          canClockForOthers,
+
+          canEditAttendance,
 
           canViewReports,
 
@@ -451,9 +500,14 @@ export async function POST(request: Request) {
     )
 
     if (hasEmployeeId) {
-      if (!canManageTeam)
+      const canClockForOthers = await hasWorkforcePermission(
+        access,
+        "attendance.clock_for_others",
+      )
+
+      if (!canManageTeam && !canClockForOthers)
         return NextResponse.json(
-          { error: "You do not have permission to manage staff attendance." },
+          { error: "You do not have permission to record staff attendance." },
           { status: 403, headers: responseHeaders },
         )
     } else if (!(await hasWorkforcePermission(access, "attendance.clock"))) {
@@ -514,6 +568,95 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("Attendance action request failed", error)
 
+    return NextResponse.json({ error: "Attendance is unavailable." }, {
+      status: 503,
+      headers: responseHeaders,
+    })
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const access = await getWorkforceAccess("attendance")
+
+    if ("error" in access)
+      return NextResponse.json({ error: access.error }, {
+        status: access.status,
+        headers: responseHeaders,
+      })
+
+    if (!(await hasWorkforcePermission(access, "attendance.edit")))
+      return NextResponse.json(
+        { error: "You do not have permission to edit attendance records." },
+        { status: 403, headers: responseHeaders },
+      )
+
+    const body = (await request.json().catch(() => null)) as {
+      attendanceId?: unknown
+      checkInTime?: unknown
+      checkOutTime?: unknown
+      checkInComment?: unknown
+      checkOutComment?: unknown
+    } | null
+
+    const checkOutTime =
+      body?.checkOutTime === null || body?.checkOutTime === ""
+        ? null
+        : body?.checkOutTime
+
+    if (
+      !isUuid(body?.attendanceId) ||
+      typeof body.checkInTime !== "string" ||
+      !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.checkInTime) ||
+      (checkOutTime !== null &&
+        (typeof checkOutTime !== "string" ||
+          !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(checkOutTime))) ||
+      typeof body.checkInComment !== "string" ||
+      body.checkInComment.length > 1000 ||
+      typeof body.checkOutComment !== "string" ||
+      body.checkOutComment.length > 1000
+    ) {
+      return NextResponse.json(
+        { error: "Enter valid attendance times and comments." },
+        { status: 400, headers: responseHeaders },
+      )
+    }
+
+    const { data, error } = await access.supabase.rpc(
+      "update_attendance_record",
+      {
+        requested_company_id: access.companyId,
+        requested_record_id: body.attendanceId,
+        requested_check_in_time: body.checkInTime,
+        requested_check_out_time: checkOutTime,
+        requested_check_in_comment: body.checkInComment,
+        requested_check_out_comment: body.checkOutComment,
+      },
+    )
+
+    if (error || !data) {
+      if (error?.code === "42501")
+        return NextResponse.json({ error: error.message }, {
+          status: 403,
+          headers: responseHeaders,
+        })
+
+      if (error?.code === "22023")
+        return NextResponse.json({ error: error.message }, {
+          status: 400,
+          headers: responseHeaders,
+        })
+
+      console.error("Attendance record edit failed", error)
+      return NextResponse.json(
+        { error: "Unable to update the attendance record." },
+        { status: 500, headers: responseHeaders },
+      )
+    }
+
+    return NextResponse.json({ record: data }, { headers: responseHeaders })
+  } catch (error) {
+    console.error("Attendance edit request failed", error)
     return NextResponse.json({ error: "Attendance is unavailable." }, {
       status: 503,
       headers: responseHeaders,

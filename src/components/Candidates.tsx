@@ -35,6 +35,7 @@ export interface Candidate {
   passportStatus: string
   passportBranch: string
   passportStorageLocation: string
+  passportStorageLocationId: string
   // Preferred Locations
   preferredCities: string
   // Residence
@@ -166,9 +167,10 @@ function candidateFromRecord(value: Record<string, unknown>): Candidate {
     passportNumber: text("passportNumber"),
     passportIssue: text("passportIssue"),
     passportExpiry: text("passportExpiry"),
-    passportStatus: text("passportStatus") || "Available",
+    passportStatus: text("passportStatus") || "Not Available",
     passportBranch: text("passportBranch"),
     passportStorageLocation: text("passportStorageLocation"),
+    passportStorageLocationId: text("passportStorageLocationId"),
     preferredCities: text("preferredCities"),
     placeOfBirth:
       typeof value.place_of_birth === "string" ? value.place_of_birth : "",
@@ -263,6 +265,7 @@ function candidatePayload(candidate: Candidate) {
       passportStatus: candidate.passportStatus,
       passportBranch: candidate.passportBranch,
       passportStorageLocation: candidate.passportStorageLocation,
+      passportStorageLocationId: candidate.passportStorageLocationId,
       preferredCities: candidate.preferredCities,
       physicalAddress: candidate.physicalAddress,
       residenceCountry: candidate.residenceCountry ?? "",
@@ -410,9 +413,10 @@ export default function Candidates() {
     passportNumber: "",
     passportIssue: "",
     passportExpiry: "",
-    passportStatus: "Available",
+    passportStatus: "",
     passportBranch: "",
     passportStorageLocation: "",
+    passportStorageLocationId: "",
     preferredCities: "",
     placeOfBirth: "",
     physicalAddress: "",

@@ -451,17 +451,13 @@ function candidateFromRecord(record: CandidateRecord): Candidate {
 
     passportExpiry: text("passportExpiry"),
 
-    passportStatus:
-      storedPassportStatus === "Available" ||
-      storedPassportStatus === "With Agent"
-        ? storedPassportStatus
-        : record.agent_name
-          ? "With Agent"
-          : "Available",
+    passportStatus: storedPassportStatus || "Not Available",
 
     passportBranch: text("passportBranch"),
 
     passportStorageLocation: text("passportStorageLocation"),
+
+    passportStorageLocationId: text("passportStorageLocationId"),
 
     preferredCities: text("preferredCities"),
 

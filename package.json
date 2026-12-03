@@ -10,6 +10,7 @@
     "format": "oxfmt",
     "test:supabase-migration": "node scripts/test-supabase-migration.mjs",
     "webdav:company-drive": "node scripts/company-drive-webdav.mjs",
+    "storage:rename-company-folders": "node scripts/rename-company-storage-directories.mjs",
     "storage:organize-company-folders": "node scripts/organize-company-drive-storage.mjs",
     "storage:provision-candidate-folders": "node scripts/provision-candidate-folders.mjs"
   },

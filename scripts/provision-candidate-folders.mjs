@@ -1,9 +1,12 @@
 import path from "node:path";
+import { createRequire } from "node:module";
 import { Readable, Writable } from "node:stream";
-import { loadEnvConfig } from "@next/env";
 import { Client as FtpClient } from "basic-ftp";
 import { createClient } from "@supabase/supabase-js";
 
+const projectRequire = createRequire(import.meta.url);
+const nextRequire = createRequire(projectRequire.resolve("next/package.json"));
+const { loadEnvConfig } = nextRequire("@next/env");
 loadEnvConfig(process.cwd());
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -22,6 +25,34 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 const ftp = new FtpClient(15_000);
+const storageRoot = path.posix.resolve(basePath);
+const companyStorageFolders = new Map();
+
+async function loadCompanyStorageFolders() {
+  let offset = 0;
+  const pageSize = 500;
+  while (true) {
+    const { data: companies, error } = await supabase.from("companies")
+      .select("id, storage_folder_name")
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    if (!companies?.length) break;
+
+    for (const company of companies) {
+      if (
+        typeof company.storage_folder_name !== "string"
+        || !new RegExp(`^[a-z0-9]+(?:-[a-z0-9]+)*--${company.id}$`, "i").test(company.storage_folder_name)
+      ) {
+        throw new Error(`Company FTP directory mapping is missing or invalid for company ${company.id}.`);
+      }
+      companyStorageFolders.set(company.id.toLowerCase(), company.storage_folder_name);
+    }
+
+    offset += companies.length;
+    if (companies.length < pageSize) break;
+  }
+}
 
 function candidateFolderName(candidate) {
   const name = `${candidate.first_name} ${candidate.last_name}`
@@ -32,11 +63,18 @@ function candidateFolderName(candidate) {
   return `${slug}--${candidate.id}`;
 }
 
-function resolveStoragePath(storagePath) {
-  const root = path.posix.resolve(basePath);
-  const resolved = path.posix.resolve(root, storagePath);
-  if (!resolved.startsWith(`${root}/`)) throw new Error("Candidate file is outside the configured storage root.");
+function resolveCompanyPath(companyId, ...segments) {
+  const companyFolder = companyStorageFolders.get(companyId.toLowerCase());
+  if (!companyFolder) throw new Error("Company FTP directory mapping is missing.");
+  const resolved = path.posix.resolve(storageRoot, "company", companyFolder, ...segments);
+  if (!resolved.startsWith(`${storageRoot}/`)) throw new Error("Candidate file is outside the configured storage root.");
   return resolved;
+}
+
+function resolveStoragePath(storagePath) {
+  const match = /^company\/([0-9a-f-]{36})\/(.+)$/i.exec(storagePath);
+  if (!match) throw new Error("Candidate file storage path is invalid.");
+  return resolveCompanyPath(match[1], match[2]);
 }
 
 async function downloadFile(remotePath) {
@@ -53,6 +91,7 @@ async function downloadFile(remotePath) {
 
 try {
   await ftp.access({ host, port, user: username, password, secure: false });
+  await loadCompanyStorageFolders();
   let offset = 0;
   let provisioned = 0;
   let movedFiles = 0;
@@ -70,8 +109,8 @@ try {
 
     for (const candidate of candidates) {
       const folderPaths = [
-        path.posix.resolve(basePath, "company", candidate.company_id, "candidates", candidateFolderName(candidate)),
-        path.posix.resolve(basePath, "company", candidate.company_id, "finance", "candidates", candidateFolderName(candidate)),
+        resolveCompanyPath(candidate.company_id, "candidates", candidateFolderName(candidate)),
+        resolveCompanyPath(candidate.company_id, "finance", "candidates", candidateFolderName(candidate)),
       ];
       if (folderPaths.some((folderPath) => !folderPath.startsWith(`${path.posix.resolve(basePath)}/`))) {
         throw new Error("Candidate folders are outside the configured storage root.");

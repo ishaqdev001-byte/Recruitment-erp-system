@@ -3,11 +3,35 @@ import "server-only";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Client as FtpClient } from "basic-ftp";
 import { candidateStorageFolderName } from "@/lib/server/documents";
 
+type StorageAdminDatabase = {
+  public: {
+    Tables: {
+      companies: {
+        Row: { id: string; storage_folder_name: string };
+        Insert: Record<string, unknown>;
+        Update: Record<string, unknown>;
+        Relationships: [];
+      };
+    };
+    Views: Record<string, never>;
+    Functions: {
+      recruit_admin_reserve_company_storage: {
+        Args: { requested_company_id: string; byte_delta: number };
+        Returns: boolean;
+      };
+    };
+  };
+};
+
 const FALLBACK_STORAGE_ROOT = path.resolve(process.cwd(), ".local-storage");
+const COMPANY_STORAGE_ID_PATTERN =
+  /^company\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//i;
+const companyStorageFolderNameCache = new Map<string, string>();
+let storageAdminClient: SupabaseClient<StorageAdminDatabase> | null = null;
 
 function fallbackStorageFilePath(storagePath: string) {
   const cleaned = storagePath.replace(/^\/+/, "");
@@ -73,19 +97,79 @@ function getStorageConfig() {
   return { host, username, password, port, basePath: path.posix.normalize(basePath) };
 }
 
-function getRemotePath(storagePath: string) {
-  if (!/^company\/[0-9a-f-]{36}\/candidates\/(?:[0-9a-f-]{36}|[a-z0-9-]{1,48}--[0-9a-f-]{36})\/[a-z_]+\/[0-9a-f-]{36}\.[a-z0-9]+$/i.test(storagePath)) {
+function getStorageAdminClient() {
+  if (storageAdminClient) return storageAdminClient;
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) {
+    throw new Error("Company storage operations require server Supabase admin configuration.");
+  }
+  storageAdminClient = createClient<StorageAdminDatabase>(url, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  return storageAdminClient;
+}
+
+function isValidCompanyStorageFolderName(folderName: string, companyId: string) {
+  const suffix = `--${companyId.toLowerCase()}`;
+  if (!folderName.toLowerCase().endsWith(suffix)) return false;
+  const slug = folderName.slice(0, -suffix.length);
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(slug);
+}
+
+async function getCompanyStorageFolderNames(companyIds: string[]) {
+  const uniqueIds = [...new Set(companyIds.map((id) => id.toLowerCase()))];
+  const missingIds = uniqueIds.filter((id) => !companyStorageFolderNameCache.has(id));
+  if (missingIds.length > 0) {
+    const { data, error } = await getStorageAdminClient()
+      .from("companies")
+      .select("id, storage_folder_name")
+      .in("id", missingIds);
+    if (error) {
+      console.error("Company FTP directory lookup failed", error);
+      throw new Error("Unable to resolve the company's FTP directory name.");
+    }
+
+    for (const companyId of missingIds) {
+      const company = data?.find((row) => row.id.toLowerCase() === companyId);
+      const folderName = company?.storage_folder_name;
+      if (typeof folderName !== "string" || !isValidCompanyStorageFolderName(folderName, companyId)) {
+        throw new Error("Company FTP directory mapping is missing or invalid. Apply the company FTP storage folder migration.");
+      }
+      companyStorageFolderNameCache.set(companyId, folderName);
+    }
+  }
+
+  return new Map(uniqueIds.map((id) => [id, companyStorageFolderNameCache.get(id)!]));
+}
+
+async function getRemoteCompanyRoot(companyId: string) {
+  const { basePath } = getStorageConfig();
+  const folderName = (await getCompanyStorageFolderNames([companyId])).get(companyId.toLowerCase());
+  if (!folderName) throw new Error("Company FTP directory mapping is unavailable.");
+  const root = path.posix.resolve(basePath);
+  const companyRoot = path.posix.resolve(root, "company", folderName);
+  if (!companyRoot.startsWith(`${root}/`)) {
+    throw new Error("Company storage path is outside the configured storage root.");
+  }
+  return companyRoot;
+}
+
+async function getRemotePath(storagePath: string) {
+  const match = /^company\/([0-9a-f-]{36})\/candidates\/(?:[0-9a-f-]{36}|[a-z0-9-]{1,48}--[0-9a-f-]{36})\/[a-z_]+\/[0-9a-f-]{36}\.[a-z0-9]+$/i.exec(storagePath);
+  if (!match) {
     throw new Error("Storage reference is invalid.");
   }
 
-  const { basePath } = getStorageConfig();
-  const root = path.posix.resolve(basePath);
-  const remotePath = path.posix.resolve(root, storagePath);
-  if (!remotePath.startsWith(`${root}/`)) throw new Error("Storage reference is outside the configured root.");
+  const companyRoot = await getRemoteCompanyRoot(match[1]);
+  const relativePath = storagePath.slice(`company/${match[1]}/`.length);
+  const remotePath = path.posix.resolve(companyRoot, relativePath);
+  if (!remotePath.startsWith(`${companyRoot}/`)) throw new Error("Storage reference is outside the configured company root.");
   return remotePath;
 }
 
-function getCompanyDriveRemotePath(storagePath: string) {
+async function getCompanyDriveRemotePath(storagePath: string) {
   const isDriveFile = /^company\/[0-9a-f-]{36}\/drive\/[0-9a-f-]{36}\.[a-z0-9]{1,12}$/i.test(storagePath);
   const isUserDriveFile = /^company\/[0-9a-f-]{36}\/users\/[0-9a-f-]{36}\/(?:[a-z0-9-]{1,48}--[0-9a-f-]{36}\/)+[0-9a-f-]{36}\.[a-z0-9]{1,12}$/i.test(storagePath);
   const isFinanceFile = /^company\/[0-9a-f-]{36}\/finance\/[0-9a-f-]{36}\.[a-z0-9]{1,12}$/i.test(storagePath);
@@ -94,10 +178,11 @@ function getCompanyDriveRemotePath(storagePath: string) {
     throw new Error("Company drive storage reference is invalid.");
   }
 
-  const { basePath } = getStorageConfig();
-  const root = path.posix.resolve(basePath);
-  const remotePath = path.posix.resolve(root, storagePath);
-  if (!remotePath.startsWith(`${root}/`)) throw new Error("Company drive storage reference is outside the configured root.");
+  const companyId = getCompanyStorageId(storagePath);
+  const companyRoot = await getRemoteCompanyRoot(companyId);
+  const relativePath = storagePath.slice(`company/${companyId}/`.length);
+  const remotePath = path.posix.resolve(companyRoot, relativePath);
+  if (!remotePath.startsWith(`${companyRoot}/`)) throw new Error("Company drive storage reference is outside the configured company root.");
   return remotePath;
 }
 
@@ -132,9 +217,6 @@ async function withFtp<T>(operation: (client: FtpClient) => Promise<T>): Promise
   }
 }
 
-const COMPANY_STORAGE_ID_PATTERN =
-  /^company\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//i;
-
 export class CompanyStorageQuotaExceededError extends Error {
   constructor() {
     super("This company has reached its allocated storage limit. Contact Recruit Admin to increase the allocation.");
@@ -154,15 +236,7 @@ async function reserveCompanyStorageDelta(companyId: string, byteDelta: number) 
   }
   if (byteDelta === 0) return;
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new Error("Company storage allocation checks require server Supabase admin configuration.");
-  }
-  const admin = createClient(url, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-  const { data: reserved, error } = await admin.rpc(
+  const { data: reserved, error } = await getStorageAdminClient().rpc(
     "recruit_admin_reserve_company_storage",
     { requested_company_id: companyId, byte_delta: byteDelta },
   );
@@ -255,8 +329,8 @@ async function scanLocalCompanyStorage(companyId: string) {
   return { bytes, fileCount };
 }
 
-async function scanRemoteCompanyStorage(client: FtpClient, companyId: string, basePath: string) {
-  const root = path.posix.resolve(basePath, "company", companyId);
+async function scanRemoteCompanyStorage(client: FtpClient, folderName: string, basePath: string) {
+  const root = path.posix.resolve(basePath, "company", folderName);
   const allowedRoot = path.posix.resolve(basePath, "company");
   if (!root.startsWith(`${allowedRoot}/`)) {
     throw new Error("Company storage path is outside the configured storage root.");
@@ -278,7 +352,7 @@ async function scanRemoteCompanyStorage(client: FtpClient, companyId: string, ba
         const companyParent = path.posix.dirname(parent);
         try {
           const siblings = await client.list(parent);
-          if (!siblings.some((entry) => entry.name === companyId && entry.isDirectory)) {
+          if (!siblings.some((entry) => entry.name === folderName && entry.isDirectory)) {
             continue;
           }
         } catch (parentError) {
@@ -321,9 +395,12 @@ export async function measureCompanyStorage(companyIds: string[]) {
   const measured = new Map(uniqueIds.map((id) => [id, { bytes: 0, fileCount: 0 }]));
   if (hasInterServerStorageConfig()) {
     const { basePath } = getStorageConfig();
+    const folderNames = await getCompanyStorageFolderNames(uniqueIds);
     await withFtp(async (client) => {
       for (const companyId of uniqueIds) {
-        measured.set(companyId, await scanRemoteCompanyStorage(client, companyId, basePath));
+        const folderName = folderNames.get(companyId.toLowerCase());
+        if (!folderName) throw new Error("Company FTP directory mapping is unavailable.");
+        measured.set(companyId, await scanRemoteCompanyStorage(client, folderName, basePath));
       }
     });
   }
@@ -354,7 +431,7 @@ async function downloadFtpFile(client: FtpClient, remotePath: string) {
 }
 
 export async function uploadInterServerFile(storagePath: string, content: Buffer) {
-  const remotePath = getRemotePath(storagePath);
+  const remotePath = await getRemotePath(storagePath);
   const reservation = await reserveUploadStorage(storagePath, remotePath, content.byteLength);
   try {
     await withFtp(async (client) => {
@@ -384,7 +461,7 @@ export async function uploadInterServerFile(storagePath: string, content: Buffer
 
 export async function downloadInterServerFile(storagePath: string) {
   try {
-    const remotePath = getRemotePath(storagePath);
+    const remotePath = await getRemotePath(storagePath);
     const result = await withFtp(async (client) => downloadFtpFile(client, remotePath));
     return result;
   } catch (error) {
@@ -398,7 +475,7 @@ export async function downloadInterServerFile(storagePath: string) {
 }
 
 export async function deleteInterServerFile(storagePath: string) {
-  const remotePath = getRemotePath(storagePath);
+  const remotePath = await getRemotePath(storagePath);
   const previousFileSize = await getExistingStorageFileSize(storagePath, remotePath);
   const companyId = getCompanyStorageId(storagePath);
   try {
@@ -426,7 +503,7 @@ export async function deleteInterServerFile(storagePath: string) {
 }
 
 export async function uploadCompanyDriveFile(storagePath: string, content: Buffer) {
-  const remotePath = getCompanyDriveRemotePath(storagePath);
+  const remotePath = await getCompanyDriveRemotePath(storagePath);
   const reservation = await reserveUploadStorage(storagePath, remotePath, content.byteLength);
   try {
     await withFtp(async (client) => {
@@ -456,7 +533,7 @@ export async function uploadCompanyDriveFile(storagePath: string, content: Buffe
 
 export async function downloadCompanyDriveFile(storagePath: string) {
   try {
-    const remotePath = getCompanyDriveRemotePath(storagePath);
+    const remotePath = await getCompanyDriveRemotePath(storagePath);
     const result = await withFtp(async (client) => downloadFtpFile(client, remotePath));
     return result;
   } catch (error) {
@@ -470,7 +547,7 @@ export async function downloadCompanyDriveFile(storagePath: string) {
 }
 
 export async function deleteCompanyDriveFile(storagePath: string) {
-  const remotePath = getCompanyDriveRemotePath(storagePath);
+  const remotePath = await getCompanyDriveRemotePath(storagePath);
   const previousFileSize = await getExistingStorageFileSize(storagePath, remotePath);
   const companyId = getCompanyStorageId(storagePath);
   try {
@@ -503,13 +580,12 @@ export async function ensureInterServerCandidateFolders(companyId: string, candi
   }
 
   const folderName = candidateStorageFolderName(candidateId, candidateName);
-  const { basePath } = getStorageConfig();
-  const root = path.posix.resolve(basePath);
+  const companyRoot = await getRemoteCompanyRoot(companyId);
   const remoteFolders = [
-    path.posix.resolve(basePath, "company", companyId, "candidates", folderName),
-    path.posix.resolve(basePath, "company", companyId, "finance", "candidates", folderName),
+    path.posix.resolve(companyRoot, "candidates", folderName),
+    path.posix.resolve(companyRoot, "finance", "candidates", folderName),
   ];
-  if (remoteFolders.some((remoteFolder) => !remoteFolder.startsWith(`${root}/`))) {
+  if (remoteFolders.some((remoteFolder) => !remoteFolder.startsWith(`${companyRoot}/`))) {
     throw new Error("Candidate folder is outside the configured storage root.");
   }
   await withFtp(async (client) => {

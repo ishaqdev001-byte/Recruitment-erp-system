@@ -1663,14 +1663,17 @@ export async function POST(request: Request) {
         )
       }
 
+      const permissionDenied = error?.code === "42501"
       return NextResponse.json(
         {
           error:
             error?.code === "23505"
               ? "A conflicting candidate record already exists."
-              : "Unable to register this candidate. Check your create permission.",
+              : permissionDenied
+                ? "Candidate registration was blocked by a permission or branch-access rule. Check your registration permission and selected branch."
+                : "Unable to register this candidate. Please try again or contact your administrator.",
         },
-        { status: error?.code === "23505" ? 409 : 403, headers },
+        { status: error?.code === "23505" ? 409 : permissionDenied ? 403 : 500, headers },
       )
     }
 

@@ -10,6 +10,7 @@ import {
   normalizePassportNumber,
   passportRegistrationDuplicateMessage,
 } from "@/lib/passport-number"
+import { isRecruitmentAgentRole } from "@/lib/role-access-settings"
 
 export const runtime = "nodejs"
 
@@ -52,7 +53,7 @@ async function getInquiryAccess(
   const { data: membership, error: membershipError } = await supabase
     .from("company_memberships")
 
-    .select("company_id, branch_id")
+    .select("company_id, branch_id, role:company_roles(name)")
     .eq("user_id", user.id)
     .eq("status", "active")
     .limit(1)
@@ -63,6 +64,11 @@ async function getInquiryAccess(
       error: "Active company membership not found.",
       status: 403 as const,
     }
+
+  const membershipRole = Array.isArray(membership.role)
+    ? membership.role[0]
+    : membership.role
+  const isAgent = isRecruitmentAgentRole(membershipRole?.name ?? "")
 
   const legacyPermission =
     permission === "candidate_inquiries.view"
@@ -134,6 +140,8 @@ async function getInquiryAccess(
     userId: user.id,
 
     branchId: membership.branch_id ?? null,
+
+    isAgent,
 
     inquiryScope:
       inquiryScope === "created" ? "created" as const : "company" as const,
@@ -332,7 +340,7 @@ export async function POST(request: Request) {
       typeof body?.handledByUserId === "string" ? body.handledByUserId : ""
 
     const handledByUserId =
-      access.inquiryScope === "created"
+      access.inquiryScope === "created" || access.isAgent
         ? access.userId
         : requestedHandledByUserId
 
@@ -363,15 +371,69 @@ export async function POST(request: Request) {
         communicationMethod !== "both") ||
       !isUuid(handledByUserId) ||
       remarks.length > 4000 ||
-      (discoverySource === "agent" &&
-        access.inquiryScope !== "created" &&
-        !isUuid(agentUserId)) ||
+      (discoverySource === "agent" && !access.isAgent && !isUuid(agentUserId)) ||
       (discoverySource !== "agent" && Boolean(agentUserId))
     ) {
+      const fieldErrors: Record<string, string> = {}
+      if (!firstName || firstName.length > 200)
+        fieldErrors.firstName = "Enter a first name up to 200 characters."
+      if (!lastName || lastName.length > 200)
+        fieldErrors.lastName = "Enter a last name up to 200 characters."
+      if (
+        !passportNumber ||
+        passportNumber.length > 100 ||
+        !/^[A-Z0-9]+$/.test(passportNumber)
+      )
+        fieldErrors.passportNumber =
+          "Enter a passport number using letters and numbers only."
+      if (!phone || phone.length > 100)
+        fieldErrors.phone = "Enter a phone number up to 100 characters."
+      if (!sources.has(discoverySource))
+        fieldErrors.discoverySource = "Choose how the candidate heard about us."
+      if (
+        countries.length < 1 ||
+        countries.length > 20 ||
+        countries.some((country) => !country || country.length > 100)
+      )
+        fieldErrors.desiredCountries =
+          "Add between 1 and 20 valid travel countries."
+      if (
+        jobOfInterest.length < 1 ||
+        jobOfInterest.length > 20 ||
+        jobOfInterest.some((job) => job.length > 200)
+      )
+        fieldErrors.jobOfInterest = "Add between 1 and 20 valid jobs."
+      if (typeof hasExperience !== "boolean")
+        fieldErrors.hasExperience = "Choose whether the candidate has experience."
+      if (
+        hasExperience &&
+        (!experienceDescription || experienceDescription.length > 2000)
+      )
+        fieldErrors.experienceDescription =
+          "Enter an experience description up to 2,000 characters."
+      if (
+        communicationMethod !== "call" &&
+        communicationMethod !== "text" &&
+        communicationMethod !== "both"
+      )
+        fieldErrors.communicationMethod = "Choose a communication method."
+      if (!isUuid(handledByUserId))
+        fieldErrors.handledByUserId = "Choose a valid team member."
+      if (remarks.length > 4000)
+        fieldErrors.remarks = "Keep remarks to 4,000 characters or fewer."
+      if (
+        discoverySource === "agent" &&
+        !access.isAgent &&
+        !isUuid(agentUserId)
+      )
+        fieldErrors.agentUserId = "Choose a registered agent."
+      if (discoverySource !== "agent" && Boolean(agentUserId))
+        fieldErrors.agentUserId = "Choose an agent only for Agent referrals."
+
       return NextResponse.json(
         {
-          error:
-            "Complete the required inquiry details and choose valid options.",
+          error: "Review the highlighted inquiry fields.",
+          fieldErrors,
         },
         { status: 400, headers },
       )
@@ -417,7 +479,7 @@ export async function POST(request: Request) {
     )
 
     const requestedAgentId =
-      access.inquiryScope === "created" && discoverySource === "agent"
+      access.isAgent && discoverySource === "agent"
         ? (ownAgent?.id ?? "")
         : agentUserId
 
@@ -431,10 +493,23 @@ export async function POST(request: Request) {
         : null
 
     if (!handler || (discoverySource === "agent" && !agent)) {
+      const fieldErrors: Record<string, string> = {}
+      if (!handler)
+        fieldErrors[access.isAgent ? "discoverySource" : "handledByUserId"] =
+          access.isAgent
+            ? "Your Recruitment Agent profile is not available for assignment."
+            : "Choose an active team member."
+      if (discoverySource === "agent" && !agent)
+        fieldErrors[access.isAgent ? "discoverySource" : "agentUserId"] =
+          access.isAgent
+            ? "Your Recruitment Agent profile is not linked to this account."
+            : "Choose an active registered agent."
+
       return NextResponse.json(
         {
           error:
-            "Choose an active handler and a registered agent for agent referrals.",
+            "Review the highlighted inquiry fields and select active company members.",
+          fieldErrors,
         },
         { status: 400, headers },
       )

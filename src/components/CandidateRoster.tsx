@@ -20,6 +20,7 @@ import {
 
 import { matchesSearch } from "@/lib/search"
 import { getSmsSegmentInfo } from "@/lib/sms-segments"
+import { normalizePassportNumber } from "@/lib/passport-number"
 
 import { clearClientApiCache, fetchClientCached } from "@/lib/client-api-cache"
 
@@ -255,6 +256,8 @@ interface InquiryDraft {
 
   remarks: string
 }
+
+type InquiryFieldErrors = Partial<Record<keyof InquiryDraft, string>>
 
 interface ProjectOption {
   id: string
@@ -615,6 +618,80 @@ const inquirySources: { value: InquirySource; label: string }[] = [
   { value: "agent", label: "Agent" },
 ]
 
+function validateInquiryDraft(
+  draft: InquiryDraft,
+  isAgent: boolean,
+): InquiryFieldErrors {
+  const errors: InquiryFieldErrors = {}
+  const passportNumber = normalizePassportNumber(draft.passportNumber)
+
+  if (!draft.firstName.trim() || draft.firstName.trim().length > 200)
+    errors.firstName = "Enter a first name up to 200 characters."
+  if (!draft.lastName.trim() || draft.lastName.trim().length > 200)
+    errors.lastName = "Enter a last name up to 200 characters."
+  if (!draft.phone.trim() || draft.phone.trim().length > 100)
+    errors.phone = "Enter a phone number up to 100 characters."
+  if (
+    !passportNumber ||
+    passportNumber.length > 100 ||
+    !/^[A-Z0-9]+$/.test(passportNumber)
+  )
+    errors.passportNumber =
+      "Enter a passport number using letters and numbers only."
+  if (!inquirySources.some((source) => source.value === draft.discoverySource))
+    errors.discoverySource = "Choose how the candidate heard about us."
+  if (
+    draft.desiredCountries.length < 1 ||
+    draft.desiredCountries.length > 20 ||
+    draft.desiredCountries.some(
+      (country) => !country.trim() || country.trim().length > 100,
+    )
+  )
+    errors.desiredCountries = "Add between 1 and 20 valid travel countries."
+  if (
+    draft.jobOfInterest.length < 1 ||
+    draft.jobOfInterest.length > 20 ||
+    draft.jobOfInterest.some((job) => !job.trim() || job.trim().length > 200)
+  )
+    errors.jobOfInterest = "Add between 1 and 20 valid jobs."
+  if (
+    draft.hasExperience === "yes" &&
+    (!draft.experienceDescription.trim() ||
+      draft.experienceDescription.trim().length > 2000)
+  )
+    errors.experienceDescription =
+      "Enter an experience description up to 2,000 characters."
+  if (!["call", "text", "both"].includes(draft.communicationMethod))
+    errors.communicationMethod = "Choose a communication method."
+  if (!isAgent && !draft.handledByUserId)
+    errors.handledByUserId = "Choose a team member."
+  if (
+    draft.discoverySource === "agent" &&
+    !isAgent &&
+    !draft.agentUserId
+  )
+    errors.agentUserId = "Choose a registered agent."
+  if (draft.remarks.length > 4000)
+    errors.remarks = "Keep remarks to 4,000 characters or fewer."
+
+  return errors
+}
+
+function focusInquiryField(field: keyof InquiryDraft) {
+  const fieldElement = document.querySelector<HTMLElement>(
+    `[data-inquiry-field="${field}"]`,
+  )
+  const focusElement =
+    fieldElement?.matches("input, select, textarea, button") === true
+      ? fieldElement
+      : fieldElement?.querySelector<HTMLElement>(
+          "input, select, textarea, button",
+        ) ?? fieldElement
+
+  fieldElement?.scrollIntoView({ behavior: "smooth", block: "center" })
+  focusElement?.focus({ preventScroll: true })
+}
+
 const emptyInquiryDraft = (): InquiryDraft => ({
   firstName: "",
 
@@ -861,6 +938,9 @@ export default function CandidateRoster({
   const [inquiriesLoading, setInquiriesLoading] = useState(false)
 
   const [inquiryError, setInquiryError] = useState("")
+
+  const [inquiryFieldErrors, setInquiryFieldErrors] =
+    useState<InquiryFieldErrors>({})
 
   const [inquiryNotice, setInquiryNotice] = useState("")
 
@@ -3167,6 +3247,29 @@ export default function CandidateRoster({
     }
   }
 
+  const clearInquiryFieldError = (field: keyof InquiryDraft) => {
+    setInquiryFieldErrors((current) => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+  }
+
+  const updateInquiryField = <K extends keyof InquiryDraft,>(
+    field: K,
+    value: InquiryDraft[K],
+  ) => {
+    setInquiryDraft((current) => ({ ...current, [field]: value }))
+    clearInquiryFieldError(field)
+  }
+
+  const inquiryControlStyle = (field: keyof InquiryDraft) => ({
+    background: "var(--secondary)",
+    borderColor: inquiryFieldErrors[field] ? "#dc2626" : "var(--border)",
+    color: "var(--foreground)",
+  })
+
   const addInquiryCountry = () => {
     const country = countryDraft.trim()
 
@@ -3183,6 +3286,7 @@ export default function CandidateRoster({
 
       desiredCountries: [...current.desiredCountries, country],
     }))
+    clearInquiryFieldError("desiredCountries")
 
     setCountryDraft("")
   }
@@ -3203,6 +3307,7 @@ export default function CandidateRoster({
 
       jobOfInterest: [...current.jobOfInterest, job],
     }))
+    clearInquiryFieldError("jobOfInterest")
 
     setJobDraft("")
   }
@@ -3217,20 +3322,20 @@ export default function CandidateRoster({
     setJobDraft("")
 
     setInquiryError("")
+    setInquiryFieldErrors({})
   }
 
   const saveInquiry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
-    if (inquiryDraft.desiredCountries.length === 0) {
-      setInquiryError("Add at least one desired travel country.")
-
-      return
-    }
-
-    if (inquiryDraft.jobOfInterest.length === 0) {
-      setInquiryError("Add at least one job of interest.")
-
+    const validationErrors = validateInquiryDraft(
+      inquiryDraft,
+      Boolean(permissions.isAgent),
+    )
+    if (Object.keys(validationErrors).length > 0) {
+      setInquiryFieldErrors(validationErrors)
+      setInquiryError("Complete the highlighted fields before saving.")
+      focusInquiryField(Object.keys(validationErrors)[0] as keyof InquiryDraft)
       return
     }
 
@@ -3263,12 +3368,23 @@ export default function CandidateRoster({
         error?: string
 
         warning?: string
+
+        fieldErrors?: InquiryFieldErrors
       }
 
-      if (!response.ok || !payload.inquiry)
+      if (!response.ok || !payload.inquiry) {
+        if (payload.fieldErrors && Object.keys(payload.fieldErrors).length) {
+          setInquiryFieldErrors(payload.fieldErrors)
+          setInquiryError(payload.error ?? "Review the highlighted fields.")
+          focusInquiryField(
+            Object.keys(payload.fieldErrors)[0] as keyof InquiryDraft,
+          )
+          return
+        }
         throw new Error(
           payload.error ?? "Unable to save this candidate inquiry.",
         )
+      }
 
       clearClientApiCache()
 
@@ -4818,6 +4934,7 @@ export default function CandidateRoster({
         >
           <form
             onSubmit={(event) => void saveInquiry(event)}
+            noValidate
             className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto border p-5"
             style={{ background: "var(--card)", borderColor: "var(--border)" }}
           >
@@ -4859,23 +4976,20 @@ export default function CandidateRoster({
                 <input
                   required
                   maxLength={200}
+                  data-inquiry-field="firstName"
+                  aria-invalid={Boolean(inquiryFieldErrors.firstName)}
                   value={inquiryDraft.firstName}
                   onChange={(event) =>
-                    setInquiryDraft((current) => ({
-                      ...current,
-
-                      firstName: event.target.value,
-                    }))
+                    updateInquiryField("firstName", event.target.value)
                   }
                   className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                  style={{
-                    background: "var(--secondary)",
-
-                    borderColor: "var(--border)",
-
-                    color: "var(--foreground)",
-                  }}
+                  style={inquiryControlStyle("firstName")}
                 />
+                {inquiryFieldErrors.firstName && (
+                  <span className="mt-1 block text-xs text-red-600">
+                    {inquiryFieldErrors.firstName}
+                  </span>
+                )}
               </label>
               <label
                 className="text-xs font-700"
@@ -4885,23 +4999,20 @@ export default function CandidateRoster({
                 <input
                   required
                   maxLength={200}
+                  data-inquiry-field="lastName"
+                  aria-invalid={Boolean(inquiryFieldErrors.lastName)}
                   value={inquiryDraft.lastName}
                   onChange={(event) =>
-                    setInquiryDraft((current) => ({
-                      ...current,
-
-                      lastName: event.target.value,
-                    }))
+                    updateInquiryField("lastName", event.target.value)
                   }
                   className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                  style={{
-                    background: "var(--secondary)",
-
-                    borderColor: "var(--border)",
-
-                    color: "var(--foreground)",
-                  }}
+                  style={inquiryControlStyle("lastName")}
                 />
+                {inquiryFieldErrors.lastName && (
+                  <span className="mt-1 block text-xs text-red-600">
+                    {inquiryFieldErrors.lastName}
+                  </span>
+                )}
               </label>
               <label
                 className="text-xs font-700"
@@ -4912,23 +5023,20 @@ export default function CandidateRoster({
                   required
                   type="tel"
                   maxLength={100}
+                  data-inquiry-field="phone"
+                  aria-invalid={Boolean(inquiryFieldErrors.phone)}
                   value={inquiryDraft.phone}
                   onChange={(event) =>
-                    setInquiryDraft((current) => ({
-                      ...current,
-
-                      phone: event.target.value,
-                    }))
+                    updateInquiryField("phone", event.target.value)
                   }
                   className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                  style={{
-                    background: "var(--secondary)",
-
-                    borderColor: "var(--border)",
-
-                    color: "var(--foreground)",
-                  }}
+                  style={inquiryControlStyle("phone")}
                 />
+                {inquiryFieldErrors.phone && (
+                  <span className="mt-1 block text-xs text-red-600">
+                    {inquiryFieldErrors.phone}
+                  </span>
+                )}
               </label>
               <label
                 className="text-xs font-700"
@@ -4938,25 +5046,31 @@ export default function CandidateRoster({
                 <input
                   required
                   maxLength={100}
+                  data-inquiry-field="passportNumber"
+                  aria-invalid={Boolean(inquiryFieldErrors.passportNumber)}
                   value={inquiryDraft.passportNumber}
                   onChange={(event) =>
-                    setInquiryDraft((current) => ({
-                      ...current,
-
-                      passportNumber: event.target.value,
-                    }))
+                    updateInquiryField("passportNumber", event.target.value)
                   }
                   className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                  style={{
-                    background: "var(--secondary)",
-
-                    borderColor: "var(--border)",
-
-                    color: "var(--foreground)",
-                  }}
+                  style={inquiryControlStyle("passportNumber")}
                 />
+                {inquiryFieldErrors.passportNumber && (
+                  <span className="mt-1 block text-xs text-red-600">
+                    {inquiryFieldErrors.passportNumber}
+                  </span>
+                )}
               </label>
-              <fieldset className="sm:col-span-2">
+              <fieldset
+                className="sm:col-span-2"
+                data-inquiry-field="jobOfInterest"
+                tabIndex={-1}
+                style={
+                  inquiryFieldErrors.jobOfInterest
+                    ? { outline: "1px solid #dc2626", outlineOffset: "3px" }
+                    : undefined
+                }
+              >
                 <legend
                   className="mb-2 text-xs font-700"
                   style={{ color: "var(--muted-foreground)" }}
@@ -4965,6 +5079,7 @@ export default function CandidateRoster({
                 </legend>
                 <div className="flex gap-2">
                   <input
+                    maxLength={200}
                     value={jobDraft}
                     onChange={(event) => setJobDraft(event.target.value)}
                     onKeyDown={(event) => {
@@ -5013,7 +5128,7 @@ export default function CandidateRoster({
                         <button
                           type="button"
                           aria-label={`Remove ${job}`}
-                          onClick={() =>
+                          onClick={() => {
                             setInquiryDraft((current) => ({
                               ...current,
 
@@ -5021,7 +5136,8 @@ export default function CandidateRoster({
                                 (item) => item !== job,
                               ),
                             }))
-                          }
+                            clearInquiryFieldError("jobOfInterest")
+                          }}
                           className="ml-1"
                           style={{ color: "var(--muted-foreground)" }}
                         >
@@ -5031,8 +5147,22 @@ export default function CandidateRoster({
                     ))}
                   </div>
                 )}
+                {inquiryFieldErrors.jobOfInterest && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {inquiryFieldErrors.jobOfInterest}
+                  </p>
+                )}
               </fieldset>
-              <fieldset className="sm:col-span-2">
+              <fieldset
+                className="sm:col-span-2"
+                data-inquiry-field="discoverySource"
+                tabIndex={-1}
+                style={
+                  inquiryFieldErrors.discoverySource
+                    ? { outline: "1px solid #dc2626", outlineOffset: "3px" }
+                    : undefined
+                }
+              >
                 <legend
                   className="mb-2 text-xs font-700"
                   style={{ color: "var(--muted-foreground)" }}
@@ -5052,7 +5182,7 @@ export default function CandidateRoster({
                         type="radio"
                         value={source.value}
                         checked={inquiryDraft.discoverySource === source.value}
-                        onChange={() =>
+                        onChange={() => {
                           setInquiryDraft((current) => ({
                             ...current,
 
@@ -5063,12 +5193,19 @@ export default function CandidateRoster({
                                 ? current.agentUserId
                                 : "",
                           }))
-                        }
+                          clearInquiryFieldError("discoverySource")
+                          clearInquiryFieldError("agentUserId")
+                        }}
                       />
                       {source.label}
                     </label>
                   ))}
                 </div>
+                {inquiryFieldErrors.discoverySource && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {inquiryFieldErrors.discoverySource}
+                  </p>
+                )}
               </fieldset>
               {inquiryDraft.discoverySource === "agent" &&
                 !permissions.isAgent && (
@@ -5080,22 +5217,14 @@ export default function CandidateRoster({
                       Registered agent
                       <select
                         required
+                        data-inquiry-field="agentUserId"
+                        aria-invalid={Boolean(inquiryFieldErrors.agentUserId)}
                         value={inquiryDraft.agentUserId}
                         onChange={(event) =>
-                          setInquiryDraft((current) => ({
-                            ...current,
-
-                            agentUserId: event.target.value,
-                          }))
+                          updateInquiryField("agentUserId", event.target.value)
                         }
                         className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                        style={{
-                          background: "var(--secondary)",
-
-                          borderColor: "var(--border)",
-
-                          color: "var(--foreground)",
-                        }}
+                        style={inquiryControlStyle("agentUserId")}
                       >
                         <option value="">Select a registered agent</option>
                         {inquiryAgents.map((person) => (
@@ -5104,6 +5233,11 @@ export default function CandidateRoster({
                           </option>
                         ))}
                       </select>
+                      {inquiryFieldErrors.agentUserId && (
+                        <span className="mt-1 block text-xs text-red-600">
+                          {inquiryFieldErrors.agentUserId}
+                        </span>
+                      )}
                     </label>
                     {inquiryDraft.agentUserId && (() => {
                       const selectedAgent = inquiryAgents.find(
@@ -5133,7 +5267,16 @@ export default function CandidateRoster({
                     })()}
                   </>
                 )}
-              <fieldset className="sm:col-span-2">
+              <fieldset
+                className="sm:col-span-2"
+                data-inquiry-field="desiredCountries"
+                tabIndex={-1}
+                style={
+                  inquiryFieldErrors.desiredCountries
+                    ? { outline: "1px solid #dc2626", outlineOffset: "3px" }
+                    : undefined
+                }
+              >
                 <legend
                   className="mb-2 text-xs font-700"
                   style={{ color: "var(--muted-foreground)" }}
@@ -5142,6 +5285,7 @@ export default function CandidateRoster({
                 </legend>
                 <div className="flex gap-2">
                   <input
+                    maxLength={100}
                     value={countryDraft}
                     onChange={(event) => setCountryDraft(event.target.value)}
                     onKeyDown={(event) => {
@@ -5190,7 +5334,7 @@ export default function CandidateRoster({
                         <button
                           type="button"
                           aria-label={`Remove ${country}`}
-                          onClick={() =>
+                          onClick={() => {
                             setInquiryDraft((current) => ({
                               ...current,
 
@@ -5198,7 +5342,8 @@ export default function CandidateRoster({
                                 (item) => item !== country,
                               ),
                             }))
-                          }
+                            clearInquiryFieldError("desiredCountries")
+                          }}
                           className="ml-1"
                           style={{ color: "var(--muted-foreground)" }}
                         >
@@ -5208,8 +5353,21 @@ export default function CandidateRoster({
                     ))}
                   </div>
                 )}
+                {inquiryFieldErrors.desiredCountries && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {inquiryFieldErrors.desiredCountries}
+                  </p>
+                )}
               </fieldset>
-              <fieldset>
+              <fieldset
+                data-inquiry-field="hasExperience"
+                tabIndex={-1}
+                style={
+                  inquiryFieldErrors.hasExperience
+                    ? { outline: "1px solid #dc2626", outlineOffset: "3px" }
+                    : undefined
+                }
+              >
                 <legend
                   className="mb-2 text-xs font-700"
                   style={{ color: "var(--muted-foreground)" }}
@@ -5228,17 +5386,18 @@ export default function CandidateRoster({
                         name="inquiry-experience"
                         checked={inquiryDraft.hasExperience === answer}
                         onChange={() =>
-                          setInquiryDraft((current) => ({
-                            ...current,
-
-                            hasExperience: answer,
-                          }))
+                          updateInquiryField("hasExperience", answer)
                         }
                       />
                       {answer}
                     </label>
                   ))}
                 </div>
+                {inquiryFieldErrors.hasExperience && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {inquiryFieldErrors.hasExperience}
+                  </p>
+                )}
               </fieldset>
               {inquiryDraft.hasExperience === "yes" && (
                 <label
@@ -5250,26 +5409,36 @@ export default function CandidateRoster({
                     required
                     maxLength={2000}
                     rows={3}
+                    data-inquiry-field="experienceDescription"
+                    aria-invalid={Boolean(
+                      inquiryFieldErrors.experienceDescription,
+                    )}
                     value={inquiryDraft.experienceDescription}
                     onChange={(event) =>
-                      setInquiryDraft((current) => ({
-                        ...current,
-
-                        experienceDescription: event.target.value,
-                      }))
+                      updateInquiryField(
+                        "experienceDescription",
+                        event.target.value,
+                      )
                     }
                     className="mt-1 w-full resize-y border px-3 py-2 text-sm font-normal"
-                    style={{
-                      background: "var(--secondary)",
-
-                      borderColor: "var(--border)",
-
-                      color: "var(--foreground)",
-                    }}
+                    style={inquiryControlStyle("experienceDescription")}
                   />
+                  {inquiryFieldErrors.experienceDescription && (
+                    <span className="mt-1 block text-xs text-red-600">
+                      {inquiryFieldErrors.experienceDescription}
+                    </span>
+                  )}
                 </label>
               )}
-              <fieldset>
+              <fieldset
+                data-inquiry-field="communicationMethod"
+                tabIndex={-1}
+                style={
+                  inquiryFieldErrors.communicationMethod
+                    ? { outline: "1px solid #dc2626", outlineOffset: "3px" }
+                    : undefined
+                }
+              >
                 <legend
                   className="mb-2 text-xs font-700"
                   style={{ color: "var(--muted-foreground)" }}
@@ -5294,17 +5463,18 @@ export default function CandidateRoster({
                         name="inquiry-contact-method"
                         checked={inquiryDraft.communicationMethod === value}
                         onChange={() =>
-                          setInquiryDraft((current) => ({
-                            ...current,
-
-                            communicationMethod: value,
-                          }))
+                          updateInquiryField("communicationMethod", value)
                         }
                       />
                       {label}
                     </label>
                   ))}
                 </div>
+                {inquiryFieldErrors.communicationMethod && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {inquiryFieldErrors.communicationMethod}
+                  </p>
+                )}
               </fieldset>
               {!permissions.isAgent && (
                 <label
@@ -5314,22 +5484,17 @@ export default function CandidateRoster({
                   Handled by
                   <select
                     required
+                    data-inquiry-field="handledByUserId"
+                    aria-invalid={Boolean(inquiryFieldErrors.handledByUserId)}
                     value={inquiryDraft.handledByUserId}
                     onChange={(event) =>
-                      setInquiryDraft((current) => ({
-                        ...current,
-
-                        handledByUserId: event.target.value,
-                      }))
+                      updateInquiryField(
+                        "handledByUserId",
+                        event.target.value,
+                      )
                     }
                     className="mt-1 w-full border px-3 py-2 text-sm font-normal"
-                    style={{
-                      background: "var(--secondary)",
-
-                      borderColor: "var(--border)",
-
-                      color: "var(--foreground)",
-                    }}
+                    style={inquiryControlStyle("handledByUserId")}
                   >
                     <option value="">Select team member</option>
                     {inquiryPeople.map((person) => (
@@ -5338,6 +5503,11 @@ export default function CandidateRoster({
                       </option>
                     ))}
                   </select>
+                  {inquiryFieldErrors.handledByUserId && (
+                    <span className="mt-1 block text-xs text-red-600">
+                      {inquiryFieldErrors.handledByUserId}
+                    </span>
+                  )}
                 </label>
               )}
               <label
@@ -5348,23 +5518,20 @@ export default function CandidateRoster({
                 <textarea
                   maxLength={4000}
                   rows={3}
+                  data-inquiry-field="remarks"
+                  aria-invalid={Boolean(inquiryFieldErrors.remarks)}
                   value={inquiryDraft.remarks}
                   onChange={(event) =>
-                    setInquiryDraft((current) => ({
-                      ...current,
-
-                      remarks: event.target.value,
-                    }))
+                    updateInquiryField("remarks", event.target.value)
                   }
                   className="mt-1 w-full resize-y border px-3 py-2 text-sm font-normal"
-                  style={{
-                    background: "var(--secondary)",
-
-                    borderColor: "var(--border)",
-
-                    color: "var(--foreground)",
-                  }}
+                  style={inquiryControlStyle("remarks")}
                 />
+                {inquiryFieldErrors.remarks && (
+                  <span className="mt-1 block text-xs text-red-600">
+                    {inquiryFieldErrors.remarks}
+                  </span>
+                )}
               </label>
             </div>
             {inquiryError && (

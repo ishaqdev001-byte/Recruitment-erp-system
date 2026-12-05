@@ -209,7 +209,21 @@ export async function GET() {
       .eq("status", "active")
       .order("name")
 
-    if (rosterAgentError) throw rosterAgentError
+    const creatorIds = [
+      ...new Set(
+        (inquiries ?? [])
+          .map((inquiry) => inquiry.created_by)
+          .filter((userId): userId is string => typeof userId === "string"),
+      ),
+    ]
+    const creatorProfilesQuery = creatorIds.length
+      ? admin.from("profiles").select("id, display_name").in("id", creatorIds)
+      : Promise.resolve({ data: [], error: null })
+    const { data: creatorProfiles, error: creatorProfilesError } =
+      await creatorProfilesQuery
+
+    if (rosterAgentError || creatorProfilesError)
+      throw rosterAgentError ?? creatorProfilesError
 
     const names = new Map<string, string>(
       users.map((person: { user_id: string; display_name: string }) => [
@@ -217,6 +231,9 @@ export async function GET() {
         person.display_name,
       ]),
     )
+
+    for (const profile of creatorProfiles ?? [])
+      if (profile.display_name) names.set(profile.id, profile.display_name)
 
     for (const agent of rosterAgents ?? []) names.set(agent.id, agent.name)
 
@@ -237,6 +254,10 @@ export async function GET() {
             inquiry.handled_by_name ||
             names.get(inquiry.handled_by_user_id) ||
             "Company user",
+
+          created_by_name: inquiry.created_by
+            ? names.get(inquiry.created_by) || "Company user"
+            : "Unknown user",
         })),
 
         agents: (rosterAgents ?? []).map((agent) => ({
@@ -351,9 +372,9 @@ export async function POST(request: Request) {
       firstName.length > 200 ||
       !lastName ||
       lastName.length > 200 ||
-      !passportNumber ||
-      passportNumber.length > 100 ||
-      !/^[A-Z0-9]+$/.test(passportNumber) ||
+      (passportNumber &&
+        (passportNumber.length > 100 ||
+          !/^[A-Z0-9]+$/.test(passportNumber))) ||
       !phone ||
       phone.length > 100 ||
       !sources.has(discoverySource) ||
@@ -380,9 +401,9 @@ export async function POST(request: Request) {
       if (!lastName || lastName.length > 200)
         fieldErrors.lastName = "Enter a last name up to 200 characters."
       if (
-        !passportNumber ||
-        passportNumber.length > 100 ||
-        !/^[A-Z0-9]+$/.test(passportNumber)
+        passportNumber &&
+        (passportNumber.length > 100 ||
+          !/^[A-Z0-9]+$/.test(passportNumber))
       )
         fieldErrors.passportNumber =
           "Enter a passport number using letters and numbers only."
@@ -515,36 +536,40 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: passportCheck, error: passportCheckError } =
-      await access.supabase.rpc(
-        "lookup_candidate_passport_registration",
+    let passportWarning: string | undefined
+    if (passportNumber) {
+      const { data: passportCheck, error: passportCheckError } =
+        await access.supabase.rpc(
+          "lookup_candidate_passport_registration",
+          {
+            requested_passport_number: passportNumber,
+            requested_exclude_inquiry_id: null,
+          },
+        )
 
-        {
-          requested_passport_number: passportNumber,
+      if (passportCheckError || !passportCheck?.length) {
+        console.error(
+          "Candidate inquiry passport check failed",
+          passportCheckError,
+        )
 
-          requested_exclude_inquiry_id: null,
-        },
-      )
+        return NextResponse.json(
+          { error: "Unable to validate this passport number." },
+          { status: 503, headers },
+        )
+      }
 
-    if (passportCheckError || !passportCheck?.length) {
-      console.error(
-        "Candidate inquiry passport check failed",
-        passportCheckError,
-      )
-
-      return NextResponse.json(
-        { error: "Unable to validate this passport number." },
-        { status: 503, headers },
-      )
-    }
-
-    if (passportCheck[0].is_registered) {
-      return NextResponse.json(
-        {
-          error: passportRegistrationDuplicateMessage(passportCheck[0]),
-        },
-        { status: 409, headers },
-      )
+      if (passportCheck[0].is_registered) {
+        return NextResponse.json(
+          {
+            error: passportRegistrationDuplicateMessage(passportCheck[0]),
+          },
+          { status: 409, headers },
+        )
+      }
+      if (passportCheck[0].registered_in_another_company)
+        passportWarning =
+          "This passport number is already registered in another company. The inquiry was saved."
     }
 
     const { data: inquiry, error } = await access.supabase
@@ -562,7 +587,7 @@ export async function POST(request: Request) {
 
         phone,
 
-        passport_number: passportNumber,
+        passport_number: passportNumber || null,
 
         discovery_source: discoverySource,
 
@@ -641,14 +666,13 @@ export async function POST(request: Request) {
       )
     }
 
-    const warning = passportCheck[0].registered_in_another_company
-      ? "This passport number is already registered in another company. The inquiry was saved."
-      : undefined
-
-    return NextResponse.json({ inquiry, ...(warning ? { warning } : {}) }, {
+    return NextResponse.json(
+      { inquiry, ...(passportWarning ? { warning: passportWarning } : {}) },
+      {
       status: 201,
       headers,
-    })
+      },
+    )
   } catch (error) {
     console.error("Candidate inquiry creation request failed", error)
 

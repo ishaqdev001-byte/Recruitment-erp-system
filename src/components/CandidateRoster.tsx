@@ -200,7 +200,7 @@ interface InquiryRecord {
 
   phone: string
 
-  passport_number: string
+  passport_number: string | null
 
   discovery_source: InquirySource
 
@@ -225,6 +225,8 @@ interface InquiryRecord {
   handled_by_name: string
 
   remarks: string
+
+  created_by_name: string
 
   created_at: string
 }
@@ -258,6 +260,22 @@ interface InquiryDraft {
 }
 
 type InquiryFieldErrors = Partial<Record<keyof InquiryDraft, string>>
+
+const inquiryFieldLabels: Record<keyof InquiryDraft, string> = {
+  firstName: "First name",
+  lastName: "Last name",
+  phone: "Phone number",
+  passportNumber: "Passport number",
+  discoverySource: "Referral source",
+  agentUserId: "Registered agent",
+  desiredCountries: "Travel countries",
+  jobOfInterest: "Jobs of interest",
+  hasExperience: "Experience",
+  experienceDescription: "Experience description",
+  communicationMethod: "Preferred communication",
+  handledByUserId: "Handled by",
+  remarks: "Remarks",
+}
 
 interface ProjectOption {
   id: string
@@ -632,9 +650,8 @@ function validateInquiryDraft(
   if (!draft.phone.trim() || draft.phone.trim().length > 100)
     errors.phone = "Enter a phone number up to 100 characters."
   if (
-    !passportNumber ||
-    passportNumber.length > 100 ||
-    !/^[A-Z0-9]+$/.test(passportNumber)
+    passportNumber &&
+    (passportNumber.length > 100 || !/^[A-Z0-9]+$/.test(passportNumber))
   )
     errors.passportNumber =
       "Enter a passport number using letters and numbers only."
@@ -1885,6 +1902,7 @@ export default function CandidateRoster({
         "Experience",
         "Contact",
         "Handled by",
+        "Created by",
         "Inquiry date",
       ]
       const rows = filteredInquiries.map((inquiry) => [
@@ -1898,6 +1916,11 @@ export default function CandidateRoster({
         inquiry.has_experience ? inquiry.experience_description || "Yes" : "No",
         inquiry.communication_method,
         inquiry.handled_by_name || "—",
+        `${inquiry.created_by_name || "Unknown user"}${
+          inquiry.created_at
+            ? ` · ${new Date(inquiry.created_at).toLocaleString()}`
+            : ""
+        }`,
         inquiry.created_at
           ? new Date(inquiry.created_at).toLocaleString()
           : "—",
@@ -1920,7 +1943,9 @@ export default function CandidateRoster({
         worksheet.addRow(headers)
         worksheet.getRow(1).font = { bold: true, size: 16 }
         worksheet.getRow(4).font = { bold: true }
-        worksheet.columns = [16, 24, 20, 20, 22, 30, 30, 18, 18, 24, 24].map(
+        worksheet.columns = [
+          16, 24, 20, 20, 22, 30, 30, 18, 18, 24, 28, 24,
+        ].map(
           (width) => ({ width }),
         )
         worksheet.getRow(4).eachCell((cell) => {
@@ -3373,17 +3398,37 @@ export default function CandidateRoster({
       }
 
       if (!response.ok || !payload.inquiry) {
-        if (payload.fieldErrors && Object.keys(payload.fieldErrors).length) {
-          setInquiryFieldErrors(payload.fieldErrors)
-          setInquiryError(payload.error ?? "Review the highlighted fields.")
+        const serverFieldErrors = Object.fromEntries(
+          Object.entries(payload.fieldErrors ?? {}).filter(([field]) =>
+            Object.prototype.hasOwnProperty.call(inquiryFieldLabels, field),
+          ),
+        ) as InquiryFieldErrors
+        const fieldErrors =
+          Object.keys(serverFieldErrors).length > 0
+            ? serverFieldErrors
+            : validateInquiryDraft(
+                inquiryDraft,
+                Boolean(permissions.isAgent),
+              )
+
+        if (Object.keys(fieldErrors).length > 0) {
+          setInquiryFieldErrors(fieldErrors)
+          setInquiryError(
+            payload.error ?? "Complete the highlighted inquiry fields.",
+          )
           focusInquiryField(
-            Object.keys(payload.fieldErrors)[0] as keyof InquiryDraft,
+            Object.keys(fieldErrors)[0] as keyof InquiryDraft,
           )
           return
         }
-        throw new Error(
-          payload.error ?? "Unable to save this candidate inquiry.",
+
+        setInquiryFieldErrors({})
+        setInquiryError(
+          payload.error?.startsWith("Review the highlighted inquiry fields")
+            ? "The inquiry service rejected this entry without identifying a field. Refresh and try again; if it continues, contact an administrator."
+            : payload.error ?? "Unable to save this candidate inquiry.",
         )
+        return
       }
 
       clearClientApiCache()
@@ -4760,6 +4805,8 @@ export default function CandidateRoster({
 
                       "Handled by",
 
+                      "Created by",
+
                       "Inquiry date",
                     ].map((heading) => (
                       <th
@@ -4782,7 +4829,7 @@ export default function CandidateRoster({
                   {inquiriesLoading && (
                     <tr>
                       <td
-                        colSpan={12}
+                        colSpan={13}
                         className="px-4 py-10 text-center"
                         style={{ color: "var(--muted-foreground)" }}
                       >
@@ -4795,7 +4842,7 @@ export default function CandidateRoster({
                     filteredInquiries.length === 0 && (
                       <tr>
                         <td
-                          colSpan={12}
+                          colSpan={13}
                           className="px-4 py-10 text-center"
                           style={{ color: "var(--muted-foreground)" }}
                         >
@@ -4871,6 +4918,20 @@ export default function CandidateRoster({
                           style={{ color: "var(--foreground)" }}
                         >
                           {inquiry.handled_by_name}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <div style={{ color: "var(--foreground)" }}>
+                            {inquiry.created_by_name || "Unknown user"}
+                          </div>
+                          <time
+                            dateTime={inquiry.created_at}
+                            className="text-xs"
+                            style={{ color: "var(--muted-foreground)" }}
+                          >
+                            {inquiry.created_at
+                              ? new Date(inquiry.created_at).toLocaleString()
+                              : "—"}
+                          </time>
                         </td>
                         <td
                           className="whitespace-nowrap px-3 py-3 text-xs"
@@ -5042,9 +5103,8 @@ export default function CandidateRoster({
                 className="text-xs font-700"
                 style={{ color: "var(--muted-foreground)" }}
               >
-                Passport number
+                Passport number (optional)
                 <input
-                  required
                   maxLength={100}
                   data-inquiry-field="passportNumber"
                   aria-invalid={Boolean(inquiryFieldErrors.passportNumber)}
@@ -5539,6 +5599,14 @@ export default function CandidateRoster({
                 {inquiryError}
               </p>
             )}
+            {Object.entries(inquiryFieldErrors).map(([field, message]) => (
+              <p
+                key={field}
+                className="mt-1 text-xs font-600 text-red-600"
+              >
+                {inquiryFieldLabels[field as keyof InquiryDraft]}: {message}
+              </p>
+            ))}
             <footer
               className="mt-5 flex justify-end gap-2 border-t pt-4"
               style={{ borderColor: "var(--border)" }}

@@ -12,13 +12,14 @@ function validDate(value: unknown): value is string {
 
 export async function PATCH(request: Request, context: { params: Promise<{ passportId: string }> }) {
   try {
-    const access = await getPassportAccess();
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const companyId = typeof body?.companyId === "string" ? body.companyId : undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status, headers: responseHeaders });
     if (!await hasPassportPermission(access, "passport.edit")) return NextResponse.json({ error: "You do not have permission to update passport custody." }, { status: 403, headers: responseHeaders });
     if (!access.canManageStatus) return NextResponse.json({ error: "Only the Chairman, General Manager, or Supervisor can change passport status." }, { status: 403, headers: responseHeaders });
 
     const { passportId } = await context.params;
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const status = typeof body?.status === "string" ? body.status : "";
     if (!body || !statuses.has(status)) return NextResponse.json({ error: "Choose a valid passport status." }, { status: 400, headers: responseHeaders });
     if (status === "withdrawn") {

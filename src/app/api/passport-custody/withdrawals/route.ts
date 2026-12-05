@@ -9,7 +9,9 @@ const actions = new Set(["request", "approve", "reject", "initiate"]);
 
 export async function POST(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const companyId = typeof body?.companyId === "string" ? body.companyId : undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
@@ -17,7 +19,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "You do not have permission to access passport withdrawals." }, { status: 403, headers });
     }
 
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const action = typeof body?.action === "string" ? body.action : "";
     if (!actions.has(action)) {
       return NextResponse.json({ error: "Choose a valid withdrawal workflow action." }, { status: 400, headers });

@@ -26,7 +26,8 @@ function isCandidateLocked(details: Record<string, unknown>) {
 
 export async function GET(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const companyId = new URL(request.url).searchParams.get("companyId") ?? undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
@@ -109,7 +110,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const companyId = typeof body?.companyId === "string" ? body.companyId : undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
@@ -117,7 +120,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "You do not have permission to register passports into custody." }, { status: 403, headers });
     }
 
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const candidateId = typeof body?.candidateId === "string" ? body.candidateId : "";
     const storageLocationId = typeof body?.storageLocationId === "string" ? body.storageLocationId : "";
     if (!isUuid(candidateId) || !isUuid(storageLocationId)) {

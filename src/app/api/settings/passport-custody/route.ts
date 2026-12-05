@@ -16,9 +16,10 @@ function createAdminClient() {
   });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const companyId = new URL(request.url).searchParams.get("companyId") ?? undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
@@ -89,12 +90,13 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const companyId = typeof body?.companyId === "string" ? body.companyId : undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
 
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     if (!body || typeof body.action !== "string") {
       return NextResponse.json({ error: "Choose a valid passport custody settings action." }, { status: 400, headers });
     }
@@ -188,7 +190,9 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const companyId = typeof body?.companyId === "string" ? body.companyId : undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }
@@ -196,7 +200,6 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "You do not have permission to manage storage locations." }, { status: 403, headers });
     }
 
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     const locationId = typeof body?.locationId === "string" ? body.locationId : "";
     if (!isUuid(locationId) || typeof body?.isActive !== "boolean") {
       return NextResponse.json({ error: "Choose a storage location and active state." }, { status: 400, headers });

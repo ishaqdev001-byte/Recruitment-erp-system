@@ -4475,6 +4475,7 @@ export default function App() {
       case "passport":
         return (
           <PassportCustody
+            companyId={session?.companyId ?? ""}
             companyName={session?.companyName ?? ""}
           />
         )
@@ -4482,6 +4483,7 @@ export default function App() {
       case "settings":
         return (
           <SettingsPage
+            companyId={session?.companyId ?? ""}
             company={activeCompany}
             user={activeUser}
             permissions={session?.permissions}
@@ -7498,12 +7500,14 @@ function OnboardingWizard({
 }
 
 function SettingsPage({
+  companyId,
   company,
 
   user,
 
   permissions = [],
 }: {
+  companyId: string
   company?: CompanyProfile
 
   user?: CompanyUser
@@ -7908,6 +7912,7 @@ function SettingsPage({
         )}
         {settingsTab === "passport-custody" && canManagePassportCustodySettings && (
           <PassportCustodySettings
+            companyId={companyId}
             canManageStorage={canManagePassportStorage}
             canManageWorkflow={canManagePassportWithdrawalWorkflow}
           />

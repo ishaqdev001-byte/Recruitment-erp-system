@@ -12,15 +12,19 @@ export type PassportAccess =
     }
   | { error: string; status: 401 | 403 | 503 };
 
-export async function getPassportAccess() {
+export async function getPassportAccess(requestedCompanyId?: string) {
   const supabase = await createSupabaseServerClient();
   const { data: { user }, error: authError } = await supabase.auth.getUser();
   if (authError || !user) return { error: "Authentication required.", status: 401 as const };
-  const { data: membership, error: membershipError } = await supabase
+  let membershipQuery = supabase
     .from("company_memberships")
     .select("company_id, role_id")
     .eq("user_id", user.id)
     .eq("status", "active")
+  if (requestedCompanyId) {
+    membershipQuery = membershipQuery.eq("company_id", requestedCompanyId);
+  }
+  const { data: membership, error: membershipError } = await membershipQuery
     .limit(1)
     .maybeSingle();
   if (membershipError) {
@@ -37,13 +41,16 @@ export async function getPassportAccess() {
     return { error: "Unable to verify passport status access.", status: 503 as const };
   }
   const roleName = roleResult.data?.name?.trim().toLocaleLowerCase() ?? "";
-  const canManageStatus = companyResult.data?.primary_admin_user_id === user.id
-    || ["chairman", "company owner / primary administrator", "general manager", "supervisor"].includes(roleName);
+  const isChairman = companyResult.data?.primary_admin_user_id === user.id
+    || ["chairman", "company owner / primary administrator"].includes(roleName);
+  const canManageStatus = isChairman
+    || ["general manager", "supervisor"].includes(roleName);
   return {
     supabase,
     companyId: membership.company_id,
     userId: user.id,
     roleId: membership.role_id,
+    isChairman,
     canManageStatus,
   };
 }

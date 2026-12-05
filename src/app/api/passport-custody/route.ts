@@ -4,9 +4,10 @@ import { getPassportAccess, hasPassportPermission } from "@/lib/server/passports
 export const runtime = "nodejs";
 const responseHeaders = { "Cache-Control": "private, no-store" };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const companyId = new URL(request.url).searchParams.get("companyId") ?? undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status, headers: responseHeaders });
     if (!await hasPassportPermission(access, "passport.view")) {
       return NextResponse.json({ error: "You do not have permission to view passport custody." }, { status: 403, headers: responseHeaders });
@@ -54,7 +55,8 @@ export async function GET() {
         canEdit: canManageStatus,
         canManageStatus,
         canRegisterCustody: canEdit,
-        canRequestWithdrawal: workflowConfigured && workflow?.request_role_id === access.roleId,
+        canRequestWithdrawal: workflowConfigured
+          && (workflow?.request_role_id === access.roleId || access.isChairman),
         canApproveWithdrawal: workflowConfigured && workflow?.approval_role_id === access.roleId,
         canInitiateWithdrawal: workflowConfigured && workflow?.initiation_role_id === access.roleId,
       },

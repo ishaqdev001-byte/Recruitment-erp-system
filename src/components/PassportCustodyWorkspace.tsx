@@ -71,7 +71,7 @@ const passportId = (companyName: string, trackingNumber: number) => {
   return `${companyInitials(companyName)} ${String(groupNumber).padStart(3, "0")}-${String(trackingNumber).padStart(3, "0")}`;
 };
 
-export default function PassportCustodyWorkspace({ companyName }: { companyName: string }) {
+export default function PassportCustodyWorkspace({ companyId, companyName }: { companyId: string; companyName: string }) {
   const [records, setRecords] = useState<PassportRecord[]>([]);
   const [storageLocations, setStorageLocations] = useState<StorageLocation[]>([]);
   const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequest[]>([]);
@@ -117,8 +117,8 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
       setError("");
       try {
         const [response, locationsResponse] = await Promise.all([
-          fetch("/api/passport-custody", { cache: "no-store" }),
-          fetch("/api/passport-custody/locations", { cache: "no-store" }),
+          fetch(`/api/passport-custody?companyId=${encodeURIComponent(companyId)}`, { cache: "no-store" }),
+          fetch(`/api/passport-custody/locations?companyId=${encodeURIComponent(companyId)}`, { cache: "no-store" }),
         ]);
         const payload = await response.json() as {
           passports?: PassportRecord[];
@@ -154,7 +154,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
     };
     void load();
     return () => { cancelled = true; };
-  }, [reloadKey]);
+  }, [companyId, reloadKey]);
 
   useEffect(() => {
     if (!showRegisterModal || candidateSearch.trim().length < 2) {
@@ -167,7 +167,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
       setCandidateSearchLoading(true);
       setCandidateSearchError("");
       try {
-        const response = await fetch(`/api/passport-custody/candidates?search=${encodeURIComponent(candidateSearch.trim())}`, { cache: "no-store" });
+        const response = await fetch(`/api/passport-custody/candidates?companyId=${encodeURIComponent(companyId)}&search=${encodeURIComponent(candidateSearch.trim())}`, { cache: "no-store" });
         const payload = await response.json() as { candidates?: typeof matchingCandidates; error?: string };
         if (!response.ok) throw new Error(payload.error ?? "Unable to search candidates.");
         if (!cancelled) setMatchingCandidates(payload.candidates ?? []);
@@ -181,7 +181,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [candidateSearch, showRegisterModal]);
+  }, [candidateSearch, companyId, showRegisterModal]);
 
   const filtered = useMemo(() => records.filter((record) => {
     const id = passportId(companyName, record.tracking_number);
@@ -227,7 +227,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
       const response = await fetch(`/api/passport-custody/${encodeURIComponent(editingRecord.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, companyId }),
       });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to update passport status.");
@@ -251,7 +251,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
       const response = await fetch("/api/passport-custody/candidates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidateId: selectedCandidateId, storageLocationId: registerLocationId }),
+        body: JSON.stringify({ companyId, candidateId: selectedCandidateId, storageLocationId: registerLocationId }),
       });
       const payload = await response.json() as { trackingNumber?: number; error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to register this passport into custody.");
@@ -282,6 +282,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          companyId,
           action: "request",
           passportId: requestingRecord.id,
           reason: withdrawalReason,
@@ -310,6 +311,7 @@ export default function PassportCustodyWorkspace({ companyName }: { companyName:
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          companyId,
           action: actionKind,
           requestId: actionRequest.id,
           comment: actionComment,

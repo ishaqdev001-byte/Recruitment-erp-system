@@ -15,9 +15,10 @@ function createAdminClient() {
   });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const access = await getPassportAccess();
+    const companyId = new URL(request.url).searchParams.get("companyId") ?? undefined;
+    const access = await getPassportAccess(companyId);
     if ("error" in access) {
       return NextResponse.json({ error: access.error }, { status: access.status, headers });
     }

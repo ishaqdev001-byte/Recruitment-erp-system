@@ -29,9 +29,11 @@ const fieldStyle = {
 };
 
 export default function PassportCustodySettings({
+  companyId,
   canManageStorage,
   canManageWorkflow,
 }: {
+  companyId: string;
   canManageStorage: boolean;
   canManageWorkflow: boolean;
 }) {
@@ -54,7 +56,7 @@ export default function PassportCustodySettings({
     setLoading(true);
     setError("");
     try {
-      const response = await fetch("/api/settings/passport-custody", { cache: "no-store" });
+      const response = await fetch(`/api/settings/passport-custody?companyId=${encodeURIComponent(companyId)}`, { cache: "no-store" });
       const payload = await response.json() as SettingsPayload;
       if (!response.ok) throw new Error(payload.error ?? "Unable to load passport custody settings.");
       setBranches(payload.branches ?? []);
@@ -74,7 +76,7 @@ export default function PassportCustodySettings({
 
   useEffect(() => {
     void loadSettings();
-  }, []);
+  }, [companyId]);
 
   const addLocation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -85,7 +87,7 @@ export default function PassportCustodySettings({
       const response = await fetch("/api/settings/passport-custody", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create-location", branchId, name: locationName }),
+        body: JSON.stringify({ companyId, action: "create-location", branchId, name: locationName }),
       });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to create the storage location.");
@@ -107,7 +109,7 @@ export default function PassportCustodySettings({
       const response = await fetch("/api/settings/passport-custody", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ locationId: location.id, isActive: !location.isActive }),
+        body: JSON.stringify({ companyId, locationId: location.id, isActive: !location.isActive }),
       });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to update the storage location.");
@@ -130,6 +132,7 @@ export default function PassportCustodySettings({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          companyId,
           action: "save-workflow",
           requestRoleId: workflow.requestRoleId,
           approvalRoleId: workflow.approvalRoleId,

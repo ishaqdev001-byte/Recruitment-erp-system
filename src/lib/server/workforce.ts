@@ -12,6 +12,7 @@ export type WorkforcePermission =
   | "leave.view"
   | "leave.create"
   | "leave.manage"
+  | "leave.apply_for_others"
 
 export type WorkforceSupabase = Awaited<
   ReturnType<typeof createSupabaseServerClient>

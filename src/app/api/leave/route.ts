@@ -47,14 +47,17 @@ export async function GET() {
         headers: responseHeaders,
       })
 
-    const [canViewTeamPermission, canCreate, canManage, companyResult] =
-      await Promise.all([
+    const [
+      canViewTeamPermission,
+      canCreate,
+      canManage,
+      canApplyForOthersPermission,
+      companyResult,
+    ] = await Promise.all([
       hasWorkforcePermission(access, "leave.view"),
-
       hasWorkforcePermission(access, "leave.create"),
-
       hasWorkforcePermission(access, "leave.manage"),
-
+      hasWorkforcePermission(access, "leave.apply_for_others"),
       access.supabase
         .from("companies")
         .select("primary_admin_user_id")
@@ -73,6 +76,7 @@ export async function GET() {
     const isChairman =
       companyResult.data.primary_admin_user_id === access.userId
     const canManageEntitlements = isChairman
+    const canApplyForOthers = isChairman || canApplyForOthersPermission
     const canViewTeam = canViewTeamPermission || isChairman
 
     const [{ data: canFinalize }, { data: canExport }] = await Promise.all([
@@ -89,7 +93,7 @@ export async function GET() {
       }),
     ])
 
-    if (!canViewTeam && !canCreate && !canManage) {
+    if (!canViewTeam && !canCreate && !canManage && !canApplyForOthers) {
       return NextResponse.json(
         { error: "You do not have permission to view leave requests." },
         { status: 403, headers: responseHeaders },
@@ -253,19 +257,28 @@ export async function GET() {
 
     const currentYear = new Date().getFullYear()
 
-    const { data: balances, error: balancesError } = await access.supabase
+    const [
+      { data: balances, error: balancesError },
+      { data: ownMembership, error: ownMembershipError },
+    ] = await Promise.all([
+      access.supabase
+        .from("leave_balances")
+        .select(
+          "leave_type_id, year, days_allocated, days_used, is_individual_override",
+        )
+        .eq("company_id", access.companyId)
+        .eq("user_id", access.userId)
+        .eq("year", currentYear),
+      access.supabase
+        .from("company_memberships")
+        .select("role_id")
+        .eq("company_id", access.companyId)
+        .eq("user_id", access.userId)
+        .eq("status", "active")
+        .maybeSingle(),
+    ])
 
-      .from("leave_balances")
-
-      .select("leave_type_id, year, days_allocated, days_used")
-
-      .eq("company_id", access.companyId)
-
-      .eq("user_id", access.userId)
-
-      .eq("year", currentYear)
-
-    if (balancesError) {
+    if (balancesError || ownMembershipError) {
       console.error("Leave balance query failed", balancesError)
       return NextResponse.json(
         { error: "Unable to load your leave balances." },
@@ -273,18 +286,49 @@ export async function GET() {
       )
     }
 
+    const { data: ownRoleEntitlements, error: ownRoleEntitlementsError } =
+      ownMembership?.role_id
+        ? await access.supabase
+            .from("leave_role_entitlements")
+            .select("leave_type_id, days_allocated")
+            .eq("company_id", access.companyId)
+            .eq("role_id", ownMembership.role_id)
+            .eq("year", currentYear)
+        : { data: [], error: null }
+
+    if (ownRoleEntitlementsError) {
+      console.error(
+        "Leave role entitlement lookup failed",
+        ownRoleEntitlementsError,
+      )
+      return NextResponse.json(
+        { error: "Unable to load your role leave entitlements." },
+        { status: 500, headers: responseHeaders },
+      )
+    }
+
     const ownBalanceByType = new Map(
       (balances ?? []).map((balance) => [balance.leave_type_id, balance]),
+    )
+    const ownRoleEntitlementByType = new Map(
+      (ownRoleEntitlements ?? []).map((entitlement) => [
+        entitlement.leave_type_id,
+        entitlement.days_allocated,
+      ]),
     )
     const effectiveBalances = (leaveTypes ?? [])
       .filter((leaveType) => leaveType.is_active)
       .map((leaveType) => {
         const balance = ownBalanceByType.get(leaveType.id)
-        return balance ?? {
+        return {
           leave_type_id: leaveType.id,
           year: currentYear,
-          days_allocated: leaveType.days_per_year,
-          days_used: 0,
+          days_allocated:
+            balance?.is_individual_override
+              ? balance.days_allocated
+              : ownRoleEntitlementByType.get(leaveType.id) ??
+                leaveType.days_per_year,
+          days_used: balance?.days_used ?? 0,
         }
       })
 
@@ -297,41 +341,61 @@ export async function GET() {
       year: number
       days_allocated: number
       days_used: number
+      entitlement_source: "individual" | "role" | "company"
     }> = []
-    if (canManageEntitlements) {
+    let roles: Array<{ id: string; name: string }> = []
+    let roleEntitlements: Array<{
+      role_id: string
+      role_name: string
+      leave_type_id: string
+      leave_type_name: string
+      year: number
+      days_allocated: number
+    }> = []
+    if (canManageEntitlements || canApplyForOthers) {
       const admin = createAdminClient()
       if (!admin)
         return NextResponse.json(
-          { error: "Server is not configured for leave entitlement management." },
+          { error: "Server is not configured for staff leave access." },
           { status: 503, headers: responseHeaders },
         )
 
-      const [{ data: memberships, error: membershipsError }, { data: savedBalances, error: teamBalanceError }] =
-        await Promise.all([
-          admin
-            .from("company_memberships")
-            .select("user_id")
-            .eq("company_id", access.companyId)
-            .eq("status", "active")
-            .neq("user_id", companyResult.data.primary_admin_user_id ?? ""),
-          admin
-            .from("leave_balances")
-            .select("user_id, leave_type_id, year, days_allocated, days_used")
-            .eq("company_id", access.companyId)
-        ])
+      const [
+        { data: memberships, error: membershipsError },
+        { data: savedBalances, error: teamBalanceError },
+        { data: savedRoleEntitlements, error: roleEntitlementsError },
+      ] = await Promise.all([
+        admin
+          .from("company_memberships")
+          .select("user_id, role_id")
+          .eq("company_id", access.companyId)
+          .eq("status", "active")
+          .neq("user_id", companyResult.data.primary_admin_user_id ?? ""),
+        admin
+          .from("leave_balances")
+          .select(
+            "user_id, leave_type_id, year, days_allocated, days_used, is_individual_override",
+          )
+          .eq("company_id", access.companyId),
+        admin
+          .from("leave_role_entitlements")
+          .select("role_id, leave_type_id, year, days_allocated")
+          .eq("company_id", access.companyId),
+      ])
 
-      if (membershipsError || teamBalanceError) {
+      if (membershipsError || teamBalanceError || roleEntitlementsError) {
         console.error(
-          "Leave entitlement data lookup failed",
-          membershipsError ?? teamBalanceError,
+          "Leave staff entitlement lookup failed",
+          membershipsError ?? teamBalanceError ?? roleEntitlementsError,
         )
         return NextResponse.json(
-          { error: "Unable to load staff leave entitlements." },
+          { error: "Unable to load staff leave access." },
           { status: 500, headers: responseHeaders },
         )
       }
 
-      const staffIds = (memberships ?? []).map((membership) => membership.user_id)
+      const staffMemberships = memberships ?? []
+      const staffIds = staffMemberships.map((membership) => membership.user_id)
       const { data: staffProfiles, error: staffProfilesError } = staffIds.length
         ? await admin
             .from("profiles")
@@ -353,10 +417,54 @@ export async function GET() {
           profile.display_name || "Team member",
         ]),
       )
-      staff = staffIds.map((id) => ({
-        id,
-        name: staffNames.get(id) ?? "Team member",
+      staff = staffMemberships.map((membership) => ({
+        id: membership.user_id,
+        name: staffNames.get(membership.user_id) ?? "Team member",
       }))
+
+      const staffById = new Map(staff.map((employee) => [employee.id, employee]))
+      if (canManageEntitlements) {
+        const { data: companyRoles, error: rolesError } = await admin
+          .from("company_roles")
+          .select("id, name")
+          .eq("company_id", access.companyId)
+          .order("name")
+        if (rolesError) {
+          console.error("Leave role lookup failed", rolesError)
+          return NextResponse.json(
+            { error: "Unable to load company roles for leave entitlements." },
+            { status: 500, headers: responseHeaders },
+          )
+        }
+        roles = (companyRoles ?? []).map((role) => ({
+          id: role.id,
+          name: role.name,
+        }))
+      }
+
+      const roleNameById = new Map(roles.map((role) => [role.id, role.name]))
+      const roleEntitlementByKey = new Map(
+        (savedRoleEntitlements ?? []).map((entitlement) => [
+          `${entitlement.role_id}:${entitlement.leave_type_id}:${entitlement.year}`,
+          entitlement.days_allocated,
+        ]),
+      )
+      roleEntitlements = (savedRoleEntitlements ?? [])
+        .map((entitlement) => ({
+          role_id: entitlement.role_id,
+          role_name: roleNameById.get(entitlement.role_id) ?? "Company role",
+          leave_type_id: entitlement.leave_type_id,
+          leave_type_name:
+            leaveTypeNames.get(entitlement.leave_type_id) ?? "Leave",
+          year: entitlement.year,
+          days_allocated: entitlement.days_allocated,
+        }))
+        .sort(
+          (left, right) =>
+            left.year - right.year ||
+            left.role_name.localeCompare(right.role_name) ||
+            left.leave_type_name.localeCompare(right.leave_type_name),
+        )
 
       const savedBalanceByKey = new Map(
         (savedBalances ?? []).map((balance) => [
@@ -364,62 +472,61 @@ export async function GET() {
           balance,
         ]),
       )
-      teamBalances = staff.flatMap((employee) =>
+      const entitlementYears = new Set<number>([
+        currentYear,
+        ...(savedBalances ?? []).map((balance) => balance.year),
+        ...(savedRoleEntitlements ?? []).map((entitlement) => entitlement.year),
+      ])
+      teamBalances = staffMemberships.flatMap((membership) =>
         (leaveTypes ?? [])
           .filter((leaveType) => leaveType.is_active)
-          .map((leaveType) => {
-            const balance = savedBalanceByKey.get(
-              `${employee.id}:${leaveType.id}:${currentYear}`,
-            )
-            return {
-              user_id: employee.id,
-              employee_name: employee.name,
-              leave_type_id: leaveType.id,
-              leave_type_name: leaveType.name,
-              year: currentYear,
-              days_allocated: balance?.days_allocated ?? leaveType.days_per_year,
-              days_used: balance?.days_used ?? 0,
-            }
-          }),
-      )
-      const currentYearKeys = new Set(
-        teamBalances.map(
-          (balance) =>
-            `${balance.user_id}:${balance.leave_type_id}:${balance.year}`,
-        ),
-      )
-      teamBalances.push(
-        ...(savedBalances ?? [])
-          .filter(
-            (balance) =>
-              balance.year !== currentYear &&
-              staff.some((employee) => employee.id === balance.user_id) &&
-              (leaveTypes ?? []).some(
-                (leaveType) =>
-                  leaveType.id === balance.leave_type_id &&
-                  leaveType.is_active,
-              ) &&
-              !currentYearKeys.has(
-                `${balance.user_id}:${balance.leave_type_id}:${balance.year}`,
-              ),
-          )
-          .map((balance) => ({
-            user_id: balance.user_id,
-            employee_name:
-              staff.find((employee) => employee.id === balance.user_id)?.name ??
-              "Team member",
-            leave_type_id: balance.leave_type_id,
-            leave_type_name:
-              leaveTypeNames.get(balance.leave_type_id) ?? "Leave",
-            year: balance.year,
-            days_allocated: balance.days_allocated,
-            days_used: balance.days_used,
-          })),
+          .flatMap((leaveType) =>
+            [...entitlementYears]
+              .filter((year) => {
+                if (year === currentYear) return true
+                return (
+                  savedBalanceByKey.has(
+                    `${membership.user_id}:${leaveType.id}:${year}`,
+                  ) ||
+                  roleEntitlementByKey.has(
+                    `${membership.role_id}:${leaveType.id}:${year}`,
+                  )
+                )
+              })
+              .map((year) => {
+                const balance = savedBalanceByKey.get(
+                  `${membership.user_id}:${leaveType.id}:${year}`,
+                )
+                const roleEntitlement = roleEntitlementByKey.get(
+                  `${membership.role_id}:${leaveType.id}:${year}`,
+                )
+                return {
+                  user_id: membership.user_id,
+                  employee_name:
+                    staffById.get(membership.user_id)?.name ?? "Team member",
+                  leave_type_id: leaveType.id,
+                  leave_type_name: leaveType.name,
+                  year,
+                  days_allocated:
+                    balance?.is_individual_override
+                      ? balance.days_allocated
+                      : roleEntitlement ?? leaveType.days_per_year,
+                  days_used: balance?.days_used ?? 0,
+                  entitlement_source: balance?.is_individual_override
+                    ? "individual"
+                    : roleEntitlement !== undefined
+                      ? "role"
+                      : "company",
+                }
+              }),
+          ),
       )
     }
 
     return NextResponse.json(
       {
+        currentUserId: access.userId,
+
         requests: requests.map((req) => ({
           ...req,
 
@@ -454,6 +561,10 @@ export async function GET() {
 
         teamBalances,
 
+        roles,
+
+        roleEntitlements,
+
         leaveTypes: leaveTypes ?? [],
 
         permissions: {
@@ -462,6 +573,8 @@ export async function GET() {
           canCreate,
 
           canManage,
+
+          canApplyForOthers,
 
           canManageEntitlements,
 
@@ -494,13 +607,6 @@ export async function POST(request: Request) {
         headers: responseHeaders,
       })
 
-    if (!(await hasWorkforcePermission(access, "leave.create"))) {
-      return NextResponse.json(
-        { error: "You do not have permission to submit leave requests." },
-        { status: 403, headers: responseHeaders },
-      )
-    }
-
     const body = (await request
       .json()
       .catch(() => null)) as Record<string, unknown> | null
@@ -510,6 +616,63 @@ export async function POST(request: Request) {
         { error: "Enter valid leave request details." },
         { status: 400, headers: responseHeaders },
       )
+
+    const requestedEmployeeId =
+      typeof body.employeeId === "string" && body.employeeId.trim()
+        ? body.employeeId.trim()
+        : access.userId
+    if (!isUuid(requestedEmployeeId))
+      return NextResponse.json({ error: "Choose a valid staff member." }, {
+        status: 400,
+        headers: responseHeaders,
+      })
+
+    const [
+      canCreate,
+      canApplyForOthersPermission,
+      { data: company, error: companyError },
+    ] = await Promise.all([
+      hasWorkforcePermission(access, "leave.create"),
+      hasWorkforcePermission(access, "leave.apply_for_others"),
+      access.supabase
+        .from("companies")
+        .select("primary_admin_user_id")
+        .eq("id", access.companyId)
+        .maybeSingle(),
+    ])
+    if (companyError || !company) {
+      console.error("Leave applicant company lookup failed", companyError)
+      return NextResponse.json(
+        { error: "Unable to verify leave application access." },
+        { status: 500, headers: responseHeaders },
+      )
+    }
+
+    const isChairman = company.primary_admin_user_id === access.userId
+    const isOnBehalf = requestedEmployeeId !== access.userId
+    if (
+      isOnBehalf &&
+      requestedEmployeeId === company.primary_admin_user_id
+    ) {
+      return NextResponse.json(
+        { error: "Leave applications on behalf are for staff members, not the Chairman." },
+        { status: 400, headers: responseHeaders },
+      )
+    }
+
+    if (
+      (isOnBehalf && !isChairman && !canApplyForOthersPermission) ||
+      (!isOnBehalf && !canCreate)
+    ) {
+      return NextResponse.json(
+        {
+          error: isOnBehalf
+            ? "You do not have permission to apply for other staff."
+            : "You do not have permission to submit leave requests.",
+        },
+        { status: 403, headers: responseHeaders },
+      )
+    }
 
     const leaveTypeId =
       typeof body.leaveTypeId === "string" ? body.leaveTypeId.trim() : ""
@@ -589,11 +752,48 @@ export async function POST(request: Request) {
         { status: 503, headers: responseHeaders },
       )
 
+    let employeeName = "You"
+    if (isOnBehalf) {
+      const { data: membership, error: membershipError } = await admin
+        .from("company_memberships")
+        .select("user_id")
+        .eq("company_id", access.companyId)
+        .eq("user_id", requestedEmployeeId)
+        .eq("status", "active")
+        .maybeSingle()
+      if (membershipError) {
+        console.error("Leave target membership lookup failed", membershipError)
+        return NextResponse.json(
+          { error: "Unable to verify the selected staff member." },
+          { status: 500, headers: responseHeaders },
+        )
+      }
+      if (!membership)
+        return NextResponse.json(
+          { error: "Choose an active staff member from this company." },
+          { status: 400, headers: responseHeaders },
+        )
+
+      const { data: targetProfile, error: targetProfileError } = await admin
+        .from("profiles")
+        .select("display_name")
+        .eq("id", requestedEmployeeId)
+        .maybeSingle()
+      if (targetProfileError) {
+        console.error("Leave target profile lookup failed", targetProfileError)
+        return NextResponse.json(
+          { error: "Unable to load the selected staff member's name." },
+          { status: 500, headers: responseHeaders },
+        )
+      }
+      employeeName = targetProfile?.display_name || "Team member"
+    }
+
     const { error: ensureBalanceError } = await admin.rpc(
       "ensure_leave_balance",
       {
         p_company_id: access.companyId,
-        p_user_id: access.userId,
+        p_user_id: requestedEmployeeId,
         p_leave_type_id: leaveTypeId,
         p_year: year,
       },
@@ -606,20 +806,13 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: balance, error: balanceError } = await access.supabase
-
+    const { data: balance, error: balanceError } = await admin
       .from("leave_balances")
-
       .select("days_allocated, days_used")
-
       .eq("company_id", access.companyId)
-
-      .eq("user_id", access.userId)
-
+      .eq("user_id", requestedEmployeeId)
       .eq("leave_type_id", leaveTypeId)
-
       .eq("year", year)
-
       .maybeSingle()
 
     if (balanceError) {
@@ -643,14 +836,15 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: req, error } = await access.supabase
+    const insertClient = isOnBehalf ? admin : access.supabase
+    const { data: req, error } = await insertClient
 
       .from("leave_requests")
 
       .insert({
         company_id: access.companyId,
 
-        employee_id: access.userId,
+        employee_id: requestedEmployeeId,
 
         leave_type: leaveTypeRow.name,
 
@@ -663,6 +857,10 @@ export async function POST(request: Request) {
         reason,
 
         status: "pending",
+
+        created_by: access.userId,
+
+        updated_by: access.userId,
       })
 
       .select(
@@ -687,7 +885,7 @@ export async function POST(request: Request) {
 
           leave_type_name: leaveTypeRow.name,
 
-          employee_name: "You",
+          employee_name: employeeName,
 
           supervisor_name: "",
 
@@ -733,6 +931,82 @@ export async function PATCH(request: Request) {
       })
 
     const body: Record<string, unknown> = parsedBody
+
+    if (body.action === "set-role-entitlement") {
+      const roleId = body.roleId
+      const leaveTypeId = body.leaveTypeId
+      const year = body.year
+      const daysAllocated = body.daysAllocated
+
+      if (
+        !isUuid(roleId) ||
+        !isUuid(leaveTypeId) ||
+        typeof year !== "number" ||
+        !Number.isInteger(year) ||
+        year < 2000 ||
+        year > 2100 ||
+        typeof daysAllocated !== "number" ||
+        !Number.isInteger(daysAllocated) ||
+        daysAllocated < 0 ||
+        daysAllocated > 365
+      ) {
+        return NextResponse.json(
+          { error: "Choose a role, leave type, year, and valid entitlement." },
+          { status: 400, headers: responseHeaders },
+        )
+      }
+
+      const admin = createAdminClient()
+      if (!admin)
+        return NextResponse.json(
+          { error: "Server is not configured for leave entitlement management." },
+          { status: 503, headers: responseHeaders },
+        )
+
+      const { data: company, error: companyError } = await admin
+        .from("companies")
+        .select("primary_admin_user_id")
+        .eq("id", access.companyId)
+        .maybeSingle()
+      if (companyError || !company) {
+        console.error("Role leave entitlement company lookup failed", companyError)
+        return NextResponse.json(
+          { error: "Unable to verify leave entitlement access." },
+          { status: 500, headers: responseHeaders },
+        )
+      }
+      if (company.primary_admin_user_id !== access.userId)
+        return NextResponse.json(
+          { error: "Only the company Chairman can set role leave entitlements." },
+          { status: 403, headers: responseHeaders },
+        )
+
+      const { data: entitlement, error: entitlementError } = await admin.rpc(
+        "set_company_role_leave_entitlement",
+        {
+          requested_company_id: access.companyId,
+          requested_role_id: roleId,
+          requested_leave_type_id: leaveTypeId,
+          requested_year: year,
+          requested_days_allocated: daysAllocated,
+          requested_updated_by: access.userId,
+        },
+      )
+      if (entitlementError || !entitlement) {
+        if (entitlementError?.code === "22023")
+          return NextResponse.json(
+            { error: entitlementError.message },
+            { status: 400, headers: responseHeaders },
+          )
+        console.error("Role leave entitlement update failed", entitlementError)
+        return NextResponse.json(
+          { error: "Unable to save the role leave entitlement." },
+          { status: 500, headers: responseHeaders },
+        )
+      }
+
+      return NextResponse.json({ entitlement }, { headers: responseHeaders })
+    }
 
     if (body.action === "set-entitlement") {
       const employeeId = body.employeeId
@@ -843,11 +1117,14 @@ export async function PATCH(request: Request) {
             leave_type_id: leaveTypeId,
             year,
             days_allocated: daysAllocated,
+            is_individual_override: true,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "company_id,user_id,leave_type_id,year" },
         )
-        .select("user_id, leave_type_id, year, days_allocated, days_used")
+        .select(
+          "user_id, leave_type_id, year, days_allocated, days_used, is_individual_override",
+        )
         .single()
 
       if (upsertError || !balance) {

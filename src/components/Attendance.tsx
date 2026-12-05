@@ -93,6 +93,10 @@ export default function Attendance() {
   const [reloadKey, setReloadKey] = useState(0);
   const [clockAction, setClockAction] = useState<ClockAction | null>(null);
   const [comment, setComment] = useState("");
+  const [optimisticCheckIn, setOptimisticCheckIn] = useState<{
+    employeeId: string;
+    workDate: string;
+  } | null>(null);
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
   const [editForm, setEditForm] = useState({ checkInTime: "", checkOutTime: "", checkInComment: "", checkOutComment: "" });
 
@@ -119,6 +123,11 @@ export default function Attendance() {
 
   const records = data?.records ?? [];
   const ownRecord = records.find((record) => record.employee_id === data?.currentUserId && record.work_date === todayInKampala());
+  const ownCheckInExists = Boolean(
+    ownRecord ||
+      (optimisticCheckIn?.employeeId === data?.currentUserId &&
+        optimisticCheckIn?.workDate === todayInKampala()),
+  );
   const canClockForStaff = Boolean(
     data &&
       (data.permissions.canManageTeam || data.permissions.canClockForOthers) &&
@@ -180,7 +189,28 @@ export default function Attendance() {
         }),
       });
       const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Unable to record attendance.");
+      if (!response.ok) {
+        if (response.status === 409 && clockAction.action === "check-in") {
+          if (!clockAction.employee && data?.currentUserId) {
+            setOptimisticCheckIn({
+              employeeId: data.currentUserId,
+              workDate: todayInKampala(),
+            });
+          }
+          setReloadKey((key) => key + 1);
+        }
+        throw new Error(payload.error ?? "Unable to record attendance.");
+      }
+      if (
+        clockAction.action === "check-in" &&
+        !clockAction.employee &&
+        data?.currentUserId
+      ) {
+        setOptimisticCheckIn({
+          employeeId: data.currentUserId,
+          workDate: todayInKampala(),
+        });
+      }
       setClockAction(null);
       setComment("");
       setReloadKey((key) => key + 1);
@@ -289,7 +319,7 @@ export default function Attendance() {
           <label className="sr-only" htmlFor="attendance-date">Attendance date</label>
           <input id="attendance-date" aria-label="Attendance date" type="date" value={selectedDate} min={data?.permissions.canViewTeam ? undefined : latestPersonalDate} max={todayInKampala()} onChange={(event) => setSelectedDate(event.target.value)} className="h-9 border px-2 text-sm" style={fieldStyle} />
           <button type="button" aria-label="Next period" disabled={selectedDate >= todayInKampala()} onClick={() => setSelectedDate((current) => shiftDate(current, view, 1) > todayInKampala() ? todayInKampala() : shiftDate(current, view, 1))} className="flex h-9 w-9 items-center justify-center border disabled:opacity-40" style={{ borderColor: "var(--border)", color: "var(--foreground)" }}><ChevronRight size={17} aria-hidden="true" /></button>
-          {data?.permissions.canClock && data.officeOpen && selectedDate === todayInKampala() && <button type="button" disabled={saving || loading || Boolean(ownRecord?.check_out_at)} onClick={() => setClockAction({ action: ownRecord ? "check-out" : "check-in" })} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-600 disabled:cursor-not-allowed disabled:opacity-50" style={{ background: ownRecord ? "#b45309" : "var(--primary)", color: "#fff" }}>{ownRecord ? <LogOut size={16} aria-hidden="true" /> : <LogIn size={16} aria-hidden="true" />}{ownRecord?.check_out_at ? `Completed at ${clockTime(ownRecord.check_out_at)}` : ownRecord ? "Check out" : "Check in"}</button>}
+          {data?.permissions.canClock && data.officeOpen && selectedDate === todayInKampala() && <button type="button" disabled={saving || loading || Boolean(ownRecord?.check_out_at)} onClick={() => setClockAction({ action: ownCheckInExists ? "check-out" : "check-in" })} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-600 disabled:cursor-not-allowed disabled:opacity-50" style={{ background: ownCheckInExists ? "#b45309" : "var(--primary)", color: "#fff" }}>{ownCheckInExists ? <LogOut size={16} aria-hidden="true" /> : <LogIn size={16} aria-hidden="true" />}{ownRecord?.check_out_at ? `Completed at ${clockTime(ownRecord.check_out_at)}` : ownCheckInExists ? "Check out" : "Check in"}</button>}
           {data?.permissions.canExport && <>
             <button type="button" onClick={() => void exportReport("pdf")} disabled={Boolean(exporting) || loading} className="inline-flex items-center gap-2 border px-3 py-2 text-xs font-600 disabled:opacity-50" style={{ borderColor: "var(--border)", color: "var(--foreground)" }}>
               <FileText size={15} aria-hidden="true" />

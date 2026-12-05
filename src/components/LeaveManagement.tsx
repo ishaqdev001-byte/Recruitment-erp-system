@@ -26,9 +26,7 @@
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-// We store the current user ID from the first load so we can gate self-approval
-
-// Heuristic: employee_id of the first request where employee_name === "You"
+// Used to prevent users from reviewing requests they submitted for others.
 
 // How many requests need THIS user's review right now
 
@@ -67,6 +65,8 @@ type LeaveRequest = {
   id: string
 
   employee_id: string
+
+  created_by: string | null
 
   employee_name: string
 
@@ -152,11 +152,25 @@ type StaffEntitlement = {
   year: number
   days_allocated: number
   days_used: number
+  entitlement_source: "individual" | "role" | "company"
 }
 
 type LeaveStaff = { id: string; name: string }
 
+type CompanyRole = { id: string; name: string }
+
+type RoleLeaveEntitlement = {
+  role_id: string
+  role_name: string
+  leave_type_id: string
+  leave_type_name: string
+  year: number
+  days_allocated: number
+}
+
 type LeavePayload = {
+  currentUserId: string
+
   requests: LeaveRequest[]
 
   balances: LeaveBalance[]
@@ -167,12 +181,18 @@ type LeavePayload = {
 
   teamBalances: StaffEntitlement[]
 
+  roles: CompanyRole[]
+
+  roleEntitlements: RoleLeaveEntitlement[]
+
   permissions: {
     canViewTeam: boolean
 
     canCreate: boolean
 
     canManage: boolean
+
+    canApplyForOthers: boolean
 
     canFinalize: boolean
 
@@ -276,8 +296,8 @@ function getActionableStage(
   currentUserId: string,
 ): ApprovalWorkflowStage | null {
   if (
-    req.employee_id ===
-    currentUserId
+    req.employee_id === currentUserId ||
+    req.created_by === currentUserId
   )
     return null
 
@@ -574,13 +594,17 @@ function BalanceCards({
 
 function StaffEntitlements({
   staff,
+  roles,
   leaveTypes,
   balances,
+  roleEntitlements,
   onSaved,
 }: {
   staff: LeaveStaff[]
+  roles: CompanyRole[]
   leaveTypes: CompanyLeaveType[]
   balances: StaffEntitlement[]
+  roleEntitlements: RoleLeaveEntitlement[]
   onSaved: () => void
 }) {
   const activeLeaveTypes = leaveTypes.filter((leaveType) => leaveType.is_active)
@@ -588,6 +612,10 @@ function StaffEntitlements({
   const [leaveTypeId, setLeaveTypeId] = useState(activeLeaveTypes[0]?.id ?? "")
   const [year, setYear] = useState(new Date().getFullYear())
   const [daysAllocated, setDaysAllocated] = useState("")
+  const [roleId, setRoleId] = useState(roles[0]?.id ?? "")
+  const [roleLeaveTypeId, setRoleLeaveTypeId] = useState(activeLeaveTypes[0]?.id ?? "")
+  const [roleYear, setRoleYear] = useState(new Date().getFullYear())
+  const [roleDaysAllocated, setRoleDaysAllocated] = useState("")
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -601,6 +629,15 @@ function StaffEntitlements({
   const selectedLeaveType = activeLeaveTypes.find(
     (leaveType) => leaveType.id === leaveTypeId,
   )
+  const selectedRoleEntitlement = roleEntitlements.find(
+    (entitlement) =>
+      entitlement.role_id === roleId &&
+      entitlement.leave_type_id === roleLeaveTypeId &&
+      entitlement.year === roleYear,
+  )
+  const roleStandardDays = activeLeaveTypes.find(
+    (leaveType) => leaveType.id === roleLeaveTypeId,
+  )?.days_per_year
 
   useEffect(() => {
     setDaysAllocated(
@@ -613,6 +650,61 @@ function StaffEntitlements({
     selectedBalance?.days_allocated,
     selectedLeaveType?.days_per_year,
   ])
+
+  useEffect(() => {
+    setRoleDaysAllocated(
+      String(
+        selectedRoleEntitlement?.days_allocated ??
+          roleStandardDays ??
+          "",
+      ),
+    )
+  }, [
+    roleId,
+    roleLeaveTypeId,
+    roleYear,
+    selectedRoleEntitlement?.days_allocated,
+    roleStandardDays,
+  ])
+
+  const saveRoleEntitlement = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const parsedDays = Number(roleDaysAllocated)
+    if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 365) {
+      setError("Enter an entitlement from 0 to 365 days.")
+      return
+    }
+
+    setSaving(true)
+    setError("")
+    setNotice("")
+    try {
+      const response = await fetch("/api/leave", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set-role-entitlement",
+          roleId,
+          leaveTypeId: roleLeaveTypeId,
+          year: roleYear,
+          daysAllocated: parsedDays,
+        }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok)
+        throw new Error(result.error ?? "Unable to save the role entitlement.")
+      setNotice("Role leave entitlement saved.")
+      onSaved()
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Unable to save the role entitlement.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -660,13 +752,72 @@ function StaffEntitlements({
           Staff leave entitlements
         </h2>
         <p className="mt-1 text-sm" style={{ color: "var(--muted-foreground)" }}>
-          Set a staff member’s annual allowance for a leave type. If no individual
-          allowance is set, the company leave type’s standard days per year apply.
+          Set an individual annual allowance that overrides the staff member’s role
+          default. Without an individual override, the role allowance applies; the
+          company leave type is the fallback.
         </p>
       </header>
 
       {error && <div role="alert" className="border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">{error}</div>}
       {notice && <div role="status" className="border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400">{notice}</div>}
+
+      {roles.length > 0 && activeLeaveTypes.length > 0 && (
+        <section className="space-y-4 border p-5" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
+          <div>
+            <h3 className="text-sm font-700" style={{ color: "var(--foreground)" }}>Role-based annual defaults</h3>
+            <p className="mt-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
+              Set the annual allowance for each role and leave type. An individual staff allowance overrides this default.
+            </p>
+          </div>
+          <form onSubmit={saveRoleEntitlement} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="text-xs font-700 uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>
+              Company role
+              <select required value={roleId} onChange={(event) => setRoleId(event.target.value)} className="mt-1 block w-full border px-3 py-2 text-sm font-normal normal-case" style={fieldStyle}>
+                {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+              </select>
+            </label>
+            <label className="text-xs font-700 uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>
+              Leave type
+              <select required value={roleLeaveTypeId} onChange={(event) => setRoleLeaveTypeId(event.target.value)} className="mt-1 block w-full border px-3 py-2 text-sm font-normal normal-case" style={fieldStyle}>
+                {activeLeaveTypes.map((leaveType) => <option key={leaveType.id} value={leaveType.id}>{leaveType.name}</option>)}
+              </select>
+            </label>
+            <label className="text-xs font-700 uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>
+              Leave year
+              <input required type="number" min={2000} max={2100} value={roleYear} onChange={(event) => setRoleYear(Number(event.target.value))} className="mt-1 block w-full border px-3 py-2 text-sm font-normal normal-case" style={fieldStyle} />
+            </label>
+            <label className="text-xs font-700 uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>
+              Entitled days
+              <input required type="number" min={0} max={365} value={roleDaysAllocated} onChange={(event) => setRoleDaysAllocated(event.target.value)} className="mt-1 block w-full border px-3 py-2 text-sm font-normal normal-case" style={fieldStyle} />
+            </label>
+            <div className="flex items-end">
+              <button type="submit" disabled={saving || !roleId || !roleLeaveTypeId || !roleDaysAllocated} className="w-full px-5 py-2 text-sm font-600 disabled:opacity-50" style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}>
+                {saving ? "Saving…" : "Save role default"}
+              </button>
+            </div>
+          </form>
+          {roleEntitlements.length > 0 && (
+            <div className="overflow-x-auto border" style={{ borderColor: "var(--border)" }}>
+              <table className="w-full min-w-120 text-sm">
+                <thead><tr className="border-b text-left" style={{ borderColor: "var(--border)" }}>{["Role", "Leave type", "Year", "Entitled days", ""].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 text-xs font-700 uppercase tracking-wide" style={{ color: "var(--muted-foreground)" }}>{heading}</th>)}</tr></thead>
+                <tbody>
+                  {roleEntitlements.map((entitlement) => (
+                    <tr key={`${entitlement.role_id}:${entitlement.leave_type_id}:${entitlement.year}`} className="border-b last:border-0" style={{ borderColor: "var(--border)" }}>
+                      <td className="px-4 py-3 text-xs" style={{ color: "var(--foreground)" }}>{entitlement.role_name}</td>
+                      <td className="px-4 py-3 text-xs" style={{ color: "var(--foreground)" }}>{entitlement.leave_type_name}</td>
+                      <td className="px-4 py-3 text-xs" style={{ color: "var(--muted-foreground)" }}>{entitlement.year}</td>
+                      <td className="px-4 py-3 mono text-xs" style={{ color: "var(--foreground)" }}>{entitlement.days_allocated}</td>
+                      <td className="px-4 py-3 text-right">
+                        <button type="button" onClick={() => { setRoleId(entitlement.role_id); setRoleLeaveTypeId(entitlement.leave_type_id); setRoleYear(entitlement.year); setRoleDaysAllocated(String(entitlement.days_allocated)); setError(""); setNotice(""); }} className="border px-2.5 py-1.5 text-xs font-600" style={{ borderColor: "var(--border)", color: "var(--foreground)" }}>Adjust</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {staff.length === 0 || activeLeaveTypes.length === 0 ? (
         <p className="border px-4 py-8 text-center text-sm" style={{ borderColor: "var(--border)", color: "var(--muted-foreground)" }}>
@@ -697,7 +848,7 @@ function StaffEntitlements({
             </label>
             <div className="flex items-end gap-3 lg:col-span-4">
               <p className="flex-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
-                {selectedBalance ? `${selectedBalance.days_used} days used · ${Math.max(0, selectedBalance.days_allocated - selectedBalance.days_used)} remaining` : `${selectedLeaveType?.days_per_year ?? 0} standard days per year`}
+                {selectedBalance ? `${selectedBalance.days_used} days used · ${Math.max(0, selectedBalance.days_allocated - selectedBalance.days_used)} remaining · ${selectedBalance.entitlement_source} allowance` : `${selectedLeaveType?.days_per_year ?? 0} company default days per year`}
               </p>
               <button type="submit" disabled={saving || !employeeId || !leaveTypeId || !daysAllocated} className="px-5 py-2 text-sm font-600 disabled:opacity-50" style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}>
                 {saving ? "Saving…" : "Save entitlement"}
@@ -707,14 +858,15 @@ function StaffEntitlements({
 
           <div className="overflow-x-auto border" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
             <div className="app-table-scroll">
-              <table className="w-full min-w-160 text-sm">
-                <thead><tr className="border-b text-left" style={{ borderColor: "var(--border)" }}>{["Staff member", "Leave type", "Year", "Entitled", "Used", "Days left", ""].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 text-xs font-700 uppercase tracking-wide" style={{ color: "var(--muted-foreground)" }}>{heading}</th>)}</tr></thead>
+              <table className="w-full min-w-180 text-sm">
+                <thead><tr className="border-b text-left" style={{ borderColor: "var(--border)" }}>{["Staff member", "Leave type", "Year", "Allowance source", "Entitled", "Used", "Days left", ""].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 text-xs font-700 uppercase tracking-wide" style={{ color: "var(--muted-foreground)" }}>{heading}</th>)}</tr></thead>
                 <tbody>
                   {balances.map((balance) => (
                     <tr key={`${balance.user_id}:${balance.leave_type_id}:${balance.year}`} className="border-b last:border-0" style={{ borderColor: "var(--border)" }}>
                       <td className="px-4 py-3 text-xs font-600" style={{ color: "var(--foreground)" }}>{balance.employee_name}</td>
                       <td className="px-4 py-3 text-xs" style={{ color: "var(--foreground)" }}>{balance.leave_type_name}</td>
                       <td className="px-4 py-3 text-xs" style={{ color: "var(--muted-foreground)" }}>{balance.year}</td>
+                      <td className="px-4 py-3 text-xs capitalize" style={{ color: "var(--muted-foreground)" }}>{balance.entitlement_source}</td>
                       <td className="px-4 py-3 mono text-xs" style={{ color: "var(--foreground)" }}>{balance.days_allocated}</td>
                       <td className="px-4 py-3 mono text-xs" style={{ color: "var(--foreground)" }}>{balance.days_used}</td>
                       <td className="px-4 py-3 mono text-xs" style={{ color: "var(--primary)" }}>{balance.days_allocated - balance.days_used}</td>
@@ -762,6 +914,7 @@ export default function LeaveManagement() {
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
 
   const [form, setForm] = useState({
+    employeeId: "",
     leaveTypeId: "",
     startDate: "",
     endDate: "",
@@ -791,14 +944,7 @@ export default function LeaveManagement() {
 
         if (!cancelled) {
           setData(payload)
-
-          const mine = payload.requests.find(
-            (r) =>
-              r.employee_name ===
-              "You",
-          )
-
-          if (mine) setCurrentUserId(mine.employee_id)
+          setCurrentUserId(payload.currentUserId)
         }
       } catch (err) {
         if (!cancelled)
@@ -836,6 +982,7 @@ export default function LeaveManagement() {
     canViewTeam: false,
     canCreate: false,
     canManage: false,
+    canApplyForOthers: false,
     canFinalize: false,
     canManageEntitlements: false,
   }
@@ -918,10 +1065,16 @@ export default function LeaveManagement() {
 
         headers: { "Content-Type": "application/json" },
 
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          ...form,
+          ...(form.employeeId ? { employeeId: form.employeeId } : {}),
+        }),
       })
 
-      const payload = (await response.json()) as { error?: string }
+      const payload = (await response.json()) as {
+        error?: string
+        request?: LeaveRequest
+      }
 
       if (!response.ok)
         throw new Error(
@@ -931,9 +1084,20 @@ export default function LeaveManagement() {
 
       setShowRequestForm(false)
 
-      setForm({ leaveTypeId: "", startDate: "", endDate: "", reason: "" })
+      setForm({
+        employeeId: "",
+        leaveTypeId: "",
+        startDate: "",
+        endDate: "",
+        reason: "",
+      })
 
-      setNotice("Leave request submitted. Your supervisor will be notified.")
+      setNotice(
+        payload.request?.employee_name &&
+          payload.request.employee_name !== "You"
+          ? `Leave request for ${payload.request.employee_name} submitted. The configured approval workflow will continue.`
+          : "Leave request submitted. The configured approval workflow will continue.",
+      )
 
       setReloadKey(
         (k) =>
@@ -1013,6 +1177,11 @@ export default function LeaveManagement() {
 
   const firstActiveLeaveType =
     leaveTypes.find((leaveType) => leaveType.is_active)?.id ?? ""
+  const requestBalances = form.employeeId
+    ? (data?.teamBalances ?? []).filter(
+        (balance) => balance.user_id === form.employeeId,
+      )
+    : balances
 
   return (
     <section
@@ -1048,12 +1217,17 @@ export default function LeaveManagement() {
               : "Your leave requests, balances, and approval progress."}
           </p>
         </div>
-        {activeTab === "tracker" && perms.canCreate && (
+        {activeTab === "tracker" &&
+          (perms.canCreate || perms.canApplyForOthers) && (
           <button
             type="button"
             onClick={() => {
               setShowRequestForm(true)
-              setForm((f) => ({ ...f, leaveTypeId: firstActiveLeaveType }))
+              setForm((f) => ({
+                ...f,
+                employeeId: "",
+                leaveTypeId: firstActiveLeaveType,
+              }))
               setError("")
               setNotice("")
             }}
@@ -1064,7 +1238,7 @@ export default function LeaveManagement() {
             }}
           >
             <Plus size={16} aria-hidden="true" />
-            Request leave
+            {perms.canApplyForOthers ? "Apply for leave" : "Request leave"}
           </button>
         )}
       </header>
@@ -1132,8 +1306,10 @@ export default function LeaveManagement() {
       {activeTab === "entitlements" && perms.canManageEntitlements && (
         <StaffEntitlements
           staff={data?.staff ?? []}
+          roles={data?.roles ?? []}
           leaveTypes={leaveTypes}
           balances={data?.teamBalances ?? []}
+          roleEntitlements={data?.roleEntitlements ?? []}
           onSaved={() => setReloadKey((key) => key + 1)}
         />
       )}
@@ -1611,14 +1787,15 @@ export default function LeaveManagement() {
                   className="text-lg font-700"
                   style={{ color: "var(--foreground)" }}
                 >
-                  Request leave
+                  {form.employeeId ? "Apply for staff leave" : "Request leave"}
                 </h2>
                 <p
                   className="mt-1 text-sm"
                   style={{ color: "var(--muted-foreground)" }}
                 >
-                  Your request will go to your supervisor first, then the
-                  General Manager, then the Director / CEO.
+                  {form.employeeId
+                    ? "This application will be recorded for the selected staff member and sent through the configured approval workflow."
+                    : "Your request will be sent through the configured approval workflow."}
                 </p>
               </div>
               <button
@@ -1678,9 +1855,9 @@ export default function LeaveManagement() {
             </div>
 
             {}
-            {balances.length > 0 && (
+            {requestBalances.length > 0 && (
               <div className="mb-4 flex flex-wrap gap-2">
-                {balances
+                {requestBalances
                   .filter((b) => b.year === new Date().getFullYear())
                   .map((b) => {
                     const lt = leaveTypes.find((t) => t.id === b.leave_type_id)
@@ -1717,6 +1894,39 @@ export default function LeaveManagement() {
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
+              {perms.canApplyForOthers && (
+                <label
+                  className="block text-xs font-700 uppercase tracking-wider sm:col-span-2"
+                  style={{ color: "var(--muted-foreground)" }}
+                >
+                  Applicant
+                  <select
+                    required
+                    value={form.employeeId || (perms.canCreate ? "self" : "")}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        employeeId:
+                          event.target.value === "self"
+                            ? ""
+                            : event.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full border px-3 py-2 text-sm font-normal normal-case tracking-normal outline-none"
+                    style={fieldStyle}
+                  >
+                    {!perms.canCreate && (
+                      <option value="">Choose a staff member…</option>
+                    )}
+                    {perms.canCreate && <option value="self">Myself</option>}
+                    {(data?.staff ?? []).map((employee) => (
+                      <option key={employee.id} value={employee.id}>
+                        {employee.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label
                 className="block text-xs font-700 uppercase tracking-wider sm:col-span-2"
                 style={{ color: "var(--muted-foreground)" }}

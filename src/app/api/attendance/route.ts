@@ -10,7 +10,7 @@ import { getCacheHeaders } from "@/lib/cache-headers"
 
 export const runtime = "nodejs"
 
-const responseHeaders = getCacheHeaders("list")
+const responseHeaders = getCacheHeaders("real-time")
 
 function kampalaWorkDate() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -180,8 +180,9 @@ export async function GET(request: Request) {
     const canManageTeam = canManageTeamPermission && !isChairman
 
     const canClockForOthers =
-      !isChairman &&
-      (canClockForOthersPermission || canManageTeamPermission)
+      isChairman ||
+      canClockForOthersPermission ||
+      canManageTeamPermission
 
     const canViewReports = canViewReportsPermission && isChairman
 
@@ -190,7 +191,8 @@ export async function GET(request: Request) {
       canManageTeamPermission ||
       canClockForOthersPermission ||
       canEditAttendance ||
-      canViewReports
+      canViewReports ||
+      canClockForOthers
 
     const canClock = !isChairman && canClockPermission
 
@@ -500,12 +502,27 @@ export async function POST(request: Request) {
     )
 
     if (hasEmployeeId) {
+      const { data: company, error: companyError } = await access.supabase
+        .from("companies")
+        .select("primary_admin_user_id")
+        .eq("id", access.companyId)
+        .maybeSingle()
+
+      if (companyError || !company) {
+        console.error("Attendance company-owner lookup failed", companyError)
+        return NextResponse.json(
+          { error: "Unable to verify staff attendance access." },
+          { status: 500, headers: responseHeaders },
+        )
+      }
+
+      const isChairman = company.primary_admin_user_id === access.userId
       const canClockForOthers = await hasWorkforcePermission(
         access,
         "attendance.clock_for_others",
       )
 
-      if (!canManageTeam && !canClockForOthers)
+      if (!isChairman && !canManageTeam && !canClockForOthers)
         return NextResponse.json(
           { error: "You do not have permission to record staff attendance." },
           { status: 403, headers: responseHeaders },
